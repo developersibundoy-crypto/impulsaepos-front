@@ -1,10 +1,487 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useMemo } from "react";
 import API from "../api/api";
 import { formatCOP } from "../utils/format";
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, Legend, ResponsiveContainer, Cell } from 'recharts';
 import * as XLSX from 'xlsx';
 import { useReactToPrint } from "react-to-print";
 import PrintReceipt from "../components/PrintReceipt";
+
+// ─── Utilidades puras para Consolidación de Reportes y Cuadre de Caja ────────
+const redondear2 = (n: number): number => Math.round((Number(n) || 0) * 100) / 100;
+
+const obtenerFechaLocalYMD = (fechaVal: any): string => {
+  if (!fechaVal) return "";
+  const str = String(fechaVal).trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(str) && !str.includes("T") && !str.endsWith("Z")) {
+    return str.slice(0, 10);
+  }
+  try {
+    const d = new Date(str);
+    if (isNaN(d.getTime())) return str.slice(0, 10);
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Bogota",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(d);
+  } catch {
+    return str.slice(0, 10);
+  }
+};
+
+const esFacturaSeparadoCompletado = (f: any): boolean => {
+  if (!f) return false;
+  if (Boolean(f.origen_separado)) return true;
+  return String(f.metodo_pago || "").trim().toLowerCase() === "separado";
+};
+
+const esMovimientoManualCaja = (m: any): boolean => {
+  if (!m) return false;
+  const monto = Number(m.monto) || 0;
+  if (monto <= 0) return false;
+  const desc = String(m.descripcion || "").trim();
+  if (/^(ABONO_SEPARADO|DEVOLUCION_SEPARADO)\s*:/i.test(desc)) return false;
+  return true;
+};
+
+interface MetodoPagoResumen {
+  ventas: number;
+  abonos: number;
+  total: number;
+}
+
+const calcularConsolidadoGeneral = ({
+  facturas,
+  abonos,
+  sesionesCaja,
+  movimientosCaja,
+  cajeroNombreFiltro,
+  startDate,
+  endDate,
+}: {
+  facturas: any[];
+  abonos: any[];
+  sesionesCaja: any[];
+  movimientosCaja: any[];
+  cajeroNombreFiltro: string;
+  startDate: string;
+  endDate: string;
+}) => {
+  const filtroNorm = (cajeroNombreFiltro || "").trim().toLowerCase();
+  const facturasFiltradas = filtroNorm
+    ? (facturas || []).filter((f: any) => String(f?.cajero || "").trim().toLowerCase() === filtroNorm)
+    : (facturas || []);
+
+  const facturasDirectas: any[] = [];
+  const facturasSeparadoExcluidas: any[] = [];
+
+  for (const f of facturasFiltradas) {
+    if (esFacturaSeparadoCompletado(f)) {
+      facturasSeparadoExcluidas.push(f);
+    } else {
+      facturasDirectas.push(f);
+    }
+  }
+
+  const metodos: Record<"efectivo" | "transferencia" | "tarjeta" | "addi" | "sistecredito" | "credito", MetodoPagoResumen> = {
+    efectivo: { ventas: 0, abonos: 0, total: 0 },
+    transferencia: { ventas: 0, abonos: 0, total: 0 },
+    tarjeta: { ventas: 0, abonos: 0, total: 0 },
+    addi: { ventas: 0, abonos: 0, total: 0 },
+    sistecredito: { ventas: 0, abonos: 0, total: 0 },
+    credito: { ventas: 0, abonos: 0, total: 0 },
+  };
+
+  const mixtoDetalle = {
+    count: 0,
+    total: 0,
+    efectivo: 0,
+    transferencia: 0,
+  };
+
+  let ventasDirectasBrutas = 0;
+  let ivaVentasDirectas = 0;
+
+  for (const f of facturasDirectas) {
+    const total = Number(f.total) || 0;
+    const iva = Number(f.iva) || 0;
+    const pef = Number(f.pago_efectivo) || 0;
+    const ptr = Number(f.pago_transferencia) || 0;
+    const metodo = String(f.metodo_pago || "Efectivo").trim().toLowerCase();
+
+    ventasDirectasBrutas += total;
+    ivaVentasDirectas += iva;
+
+    if (metodo === "efectivo") {
+      if (pef > 0 && ptr > 0) {
+        metodos.efectivo.ventas += pef;
+        metodos.transferencia.ventas += ptr;
+      } else {
+        metodos.efectivo.ventas += pef > 0 ? pef : total;
+      }
+    } else if (metodo === "transferencia") {
+      if (pef > 0 && ptr > 0) {
+        metodos.efectivo.ventas += pef;
+        metodos.transferencia.ventas += ptr;
+      } else {
+        metodos.transferencia.ventas += ptr > 0 ? ptr : total;
+      }
+    } else if (metodo === "tarjeta") {
+      if (pef > 0 && ptr > 0) {
+        metodos.efectivo.ventas += pef;
+        metodos.tarjeta.ventas += ptr;
+      } else {
+        metodos.tarjeta.ventas += ptr > 0 ? ptr : total;
+      }
+    } else if (metodo === "addi") {
+      if (pef > 0 && ptr > 0) {
+        metodos.efectivo.ventas += pef;
+        metodos.addi.ventas += ptr;
+      } else {
+        metodos.addi.ventas += ptr > 0 ? ptr : total;
+      }
+    } else if (metodo === "sistecredito" || metodo === "sistecrédito") {
+      if (pef > 0 && ptr > 0) {
+        metodos.efectivo.ventas += pef;
+        metodos.sistecredito.ventas += ptr;
+      } else {
+        metodos.sistecredito.ventas += ptr > 0 ? ptr : total;
+      }
+    } else if (metodo === "mixto") {
+      let efVal = pef;
+      let trVal = ptr;
+      if (efVal === 0 && trVal === 0) {
+        efVal = total;
+      }
+      metodos.efectivo.ventas += efVal;
+      metodos.transferencia.ventas += trVal;
+      mixtoDetalle.count += 1;
+      mixtoDetalle.efectivo += efVal;
+      mixtoDetalle.transferencia += trVal;
+      mixtoDetalle.total += efVal + trVal;
+      const saldoRestante = total - (efVal + trVal);
+      if (saldoRestante > 0.01) {
+        metodos.credito.ventas += saldoRestante;
+      }
+    } else if (metodo === "credito" || metodo === "crédito") {
+      if (pef > 0) metodos.efectivo.ventas += pef;
+      if (ptr > 0) metodos.transferencia.ventas += ptr;
+      const saldoCred = Math.max(0, total - pef - ptr);
+      metodos.credito.ventas += saldoCred;
+    } else {
+      if (pef > 0 || ptr > 0) {
+        metodos.efectivo.ventas += pef;
+        metodos.transferencia.ventas += ptr;
+      } else {
+        metodos.efectivo.ventas += total;
+      }
+    }
+  }
+
+  const totalSeparadosFacturadosExcluidos = facturasSeparadoExcluidas.reduce(
+    (acc, f) => acc + (Number(f.total) || 0),
+    0
+  );
+
+  let abonosRecibidos = 0;
+  let devolucionesSeparados = 0;
+  let efectivoAbonosPositivos = 0;
+  let devolucionesEfectivo = 0;
+  let cantidadAbonosPositivos = 0;
+
+  for (const a of abonos || []) {
+    const monto = Number(a.monto) || 0;
+    if (monto >= 0) {
+      abonosRecibidos += monto;
+      if (monto > 0) cantidadAbonosPositivos += 1;
+    } else {
+      devolucionesSeparados += Math.abs(monto);
+    }
+
+    const pef = a.pago_efectivo !== null && a.pago_efectivo !== undefined ? Number(a.pago_efectivo) : null;
+    const ptr = a.pago_transferencia !== null && a.pago_transferencia !== undefined ? Number(a.pago_transferencia) : null;
+    const metodoNorm = String(a.metodo_pago || "Efectivo")
+      .replace(/^Devoluci[oó]n\s+/i, "")
+      .trim()
+      .toLowerCase();
+
+    if (pef !== null && ptr !== null) {
+      if (pef !== 0) {
+        metodos.efectivo.abonos += pef;
+        if (pef > 0) efectivoAbonosPositivos += pef;
+        else devolucionesEfectivo += Math.abs(pef);
+      }
+      if (ptr !== 0) {
+        if (metodoNorm === "tarjeta") {
+          metodos.tarjeta.abonos += ptr;
+        } else if (metodoNorm === "addi") {
+          metodos.addi.abonos += ptr;
+        } else if (metodoNorm === "sistecredito" || metodoNorm === "sistecrédito") {
+          metodos.sistecredito.abonos += ptr;
+        } else {
+          metodos.transferencia.abonos += ptr;
+        }
+      }
+      if (metodoNorm === "mixto" && monto > 0) {
+        mixtoDetalle.count += 1;
+        mixtoDetalle.efectivo += pef;
+        mixtoDetalle.transferencia += ptr;
+        mixtoDetalle.total += pef + ptr;
+      }
+    } else {
+      // Registro histórico sin medio desglosado
+      if (metodoNorm === "tarjeta") {
+        metodos.tarjeta.abonos += monto;
+      } else if (metodoNorm === "addi") {
+        metodos.addi.abonos += monto;
+      } else if (metodoNorm === "sistecredito" || metodoNorm === "sistecrédito") {
+        metodos.sistecredito.abonos += monto;
+      } else if (metodoNorm === "transferencia") {
+        metodos.transferencia.abonos += monto;
+      } else {
+        metodos.efectivo.abonos += monto;
+        if (monto > 0) efectivoAbonosPositivos += monto;
+        else devolucionesEfectivo += Math.abs(monto);
+      }
+    }
+  }
+
+  (Object.keys(metodos) as Array<keyof typeof metodos>).forEach((key) => {
+    metodos[key].ventas = redondear2(metodos[key].ventas);
+    metodos[key].abonos = redondear2(metodos[key].abonos);
+    metodos[key].total = redondear2(metodos[key].ventas + metodos[key].abonos);
+  });
+
+  const abonosNetos = redondear2(abonosRecibidos - devolucionesSeparados);
+  ventasDirectasBrutas = redondear2(ventasDirectasBrutas);
+  ivaVentasDirectas = redondear2(ivaVentasDirectas);
+
+  // Fórmula solicitada: Total Ingresos = Ventas Directas + Abonos; Ventas Netas (Sin IVA) = Ventas Directas + Abonos - IVA
+  const totalIngresosReales = redondear2(ventasDirectasBrutas + abonosNetos);
+  const ventasNetasSinIva = redondear2(ventasDirectasBrutas + abonosNetos - ivaVentasDirectas);
+
+  const movsManualesFiltrados = (movimientosCaja || []).filter((m: any) => {
+    if (!esMovimientoManualCaja(m)) return false;
+    const fYmd = obtenerFechaLocalYMD(m.fecha);
+    if (startDate && fYmd && fYmd < startDate) return false;
+    if (endDate && fYmd && fYmd > endDate) return false;
+    return true;
+  });
+
+  const entradasManuales = movsManualesFiltrados.filter((m: any) => m.tipo === "Ingreso");
+  const salidasManuales = movsManualesFiltrados.filter((m: any) => m.tipo === "Salida");
+
+  const totalEntradasManuales = redondear2(
+    entradasManuales.reduce((acc, m) => acc + Math.abs(Number(m.monto) || 0), 0)
+  );
+  const totalSalidasManuales = redondear2(
+    salidasManuales.reduce((acc, m) => acc + Math.abs(Number(m.monto) || 0), 0)
+  );
+  const baseCajaTotal = redondear2(
+    (sesionesCaja || []).reduce((acc, s) => acc + (Number(s.base_caja) || 0), 0)
+  );
+
+  const totalDigitalBancos = redondear2(
+    metodos.transferencia.total +
+      metodos.tarjeta.total +
+      metodos.addi.total +
+      metodos.sistecredito.total
+  );
+
+  const totalEnCajaFisica = redondear2(
+    baseCajaTotal + metodos.efectivo.total + totalEntradasManuales - totalSalidasManuales
+  );
+  const totalGeneralConsolidado = redondear2(totalEnCajaFisica + totalDigitalBancos);
+
+  return {
+    facturasDirectas,
+    facturasSeparadoExcluidas,
+    totalSeparadosFacturadosExcluidos: redondear2(totalSeparadosFacturadosExcluidos),
+    ventasDirectasBrutas,
+    ivaVentasDirectas,
+    abonosRecibidos: redondear2(abonosRecibidos),
+    devolucionesSeparados: redondear2(devolucionesSeparados),
+    abonosNetos,
+    cantidadAbonosPositivos,
+    efectivoAbonosPositivos: redondear2(efectivoAbonosPositivos),
+    devolucionesEfectivo: redondear2(devolucionesEfectivo),
+    totalIngresosReales,
+    ventasNetasSinIva,
+    metodosPago: metodos,
+    mixtoDetalle: {
+      count: mixtoDetalle.count,
+      total: redondear2(mixtoDetalle.total),
+      efectivo: redondear2(mixtoDetalle.efectivo),
+      transferencia: redondear2(mixtoDetalle.transferencia),
+    },
+    baseCajaTotal,
+    cantidadTurnosCaja: (sesionesCaja || []).length,
+    entradasManuales,
+    salidasManuales,
+    totalEntradasManuales,
+    totalSalidasManuales,
+    totalDigitalBancos,
+    totalEnCajaFisica,
+    totalGeneralConsolidado,
+  };
+};
+
+const obtenerPrecioUnitarioSeparadoItem = (itm: any): number => {
+  if (itm?.precio_unitario !== undefined && itm?.precio_unitario !== null && !isNaN(Number(itm.precio_unitario))) {
+    return Number(itm.precio_unitario);
+  }
+  const base = Number(itm?.precio_venta ?? itm?.precio_final ?? 0);
+  const desc = Number(itm?.descuento ?? 0);
+  return desc > 0 ? Math.round(base * (1 - desc / 100)) : base;
+};
+
+const parsearDetallesSeparado = (detallesJson: any): any[] => {
+  if (Array.isArray(detallesJson)) return detallesJson;
+  if (typeof detallesJson === "string") {
+    try {
+      const parsed = JSON.parse(detallesJson);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+};
+
+const construirFilasDetalleAbonosExcel = (listaAbonos: any[], separadosMap: Map<number, any>): any[][] => {
+  const filas: any[][] = [];
+  for (const a of listaAbonos || []) {
+    const sep = separadosMap.get(Number(a.separado_id));
+    const items = parsearDetallesSeparado(sep?.detalles_json);
+    const tipoAbono = Number(a.monto || 0) < 0 ? "DEVOLUCIÓN" : "ABONO";
+    const fechaFmt = a.fecha_pago ? new Date(a.fecha_pago).toLocaleString("es-CO", { timeZone: "America/Bogota" }) : "";
+    const clienteNombre = Number(a.cliente_id) === 1 ? "Cliente Mostrador" : (a.cliente || sep?.cliente_nombre || "General");
+    const cajeroNombre = a.cajero || sep?.cajero_nombre || "";
+    const metodoPago = a.metodo_pago || "";
+    const pagoEf = Number(a.pago_efectivo || 0);
+    const pagoDig = Number(a.pago_transferencia || 0);
+    const montoAbono = Number(a.monto || 0);
+    const totalSeparado = Number(sep?.total ?? 0);
+    const estadoSeparado = sep?.estado || "Pendiente";
+    const saldoPendiente = estadoSeparado === "Anulado" ? 0 : Number(sep?.saldo_pendiente ?? 0);
+
+    if (items.length === 0) {
+      filas.push([
+        a.id,
+        tipoAbono,
+        `SEP-${a.separado_id}`,
+        fechaFmt,
+        clienteNombre,
+        cajeroNombre,
+        metodoPago,
+        pagoEf,
+        pagoDig,
+        "—",
+        "Sin productos detallados",
+        0,
+        0,
+        0,
+        montoAbono,
+        totalSeparado,
+        saldoPendiente,
+        estadoSeparado,
+      ]);
+    } else {
+      for (const it of items) {
+        const cant = Number(it.qty ?? it.cantidad ?? 1) || 0;
+        const precioUnd = obtenerPrecioUnitarioSeparadoItem(it);
+        filas.push([
+          a.id,
+          tipoAbono,
+          `SEP-${a.separado_id}`,
+          fechaFmt,
+          clienteNombre,
+          cajeroNombre,
+          metodoPago,
+          pagoEf,
+          pagoDig,
+          it.referencia || it.codigo || "S/R",
+          it.nombre || it.producto || "Producto",
+          cant,
+          precioUnd,
+          redondear2(cant * precioUnd),
+          montoAbono,
+          totalSeparado,
+          saldoPendiente,
+          estadoSeparado,
+        ]);
+      }
+    }
+  }
+  return filas;
+};
+
+const construirFilasDetalleFacturasExcel = (listaFacturas: any[]): any[][] => {
+  const filas: any[][] = [];
+  for (const f of listaFacturas || []) {
+    const numDoc = f.tipo_factura === "ELECTRONICA" ? `${f.prefijo || "FE"}-${f.consecutivo}` : `#${f.id}`;
+    const fechaFmt = f.fecha ? new Date(f.fecha).toLocaleString("es-CO", { timeZone: "America/Bogota" }) : "";
+    const clienteNombre = Number(f.cliente_id) === 1 ? "Cliente Mostrador" : (f.cliente || "Consumidor Final");
+    const cajeroNombre = f.cajero || "";
+    const metodoPago = f.metodo_pago || "";
+    const pagoEf = Number(f.pago_efectivo || 0);
+    const pagoDig = Number(f.pago_transferencia || 0);
+    const ivaFactura = Number(f.iva || 0);
+    const totalFactura = Number(f.total || 0);
+    const estadoFactura = f.anulada ? "ANULADA" : "ACTIVA";
+    const telefonoCliente = f.telefono || "";
+    const items: any[] = Array.isArray(f.productos) ? f.productos : [];
+
+    if (items.length === 0) {
+      filas.push([
+        f.id,
+        f.tipo_factura || "POS",
+        numDoc,
+        fechaFmt,
+        clienteNombre,
+        cajeroNombre,
+        metodoPago,
+        pagoEf,
+        pagoDig,
+        "—",
+        "Sin detalle",
+        0,
+        0,
+        0,
+        ivaFactura,
+        totalFactura,
+        estadoFactura,
+        telefonoCliente,
+      ]);
+    } else {
+      for (const it of items) {
+        const cant = Number(it.cantidad) || 0;
+        const precioUnd = Number(it.precio_unitario) || 0;
+        filas.push([
+          f.id,
+          f.tipo_factura || "POS",
+          numDoc,
+          fechaFmt,
+          clienteNombre,
+          cajeroNombre,
+          metodoPago,
+          pagoEf,
+          pagoDig,
+          it.referencia || "S/R",
+          it.nombre || "Producto",
+          cant,
+          precioUnd,
+          redondear2(cant * precioUnd),
+          ivaFactura,
+          totalFactura,
+          estadoFactura,
+          telefonoCliente,
+        ]);
+      }
+    }
+  }
+  return filas;
+};
 
 function Reportes() {
   const [data, setData] = useState<any>(null);
@@ -123,6 +600,393 @@ function Reportes() {
       .catch(console.error)
       .finally(() => setLoadingAbonos(false));
   }, [filtroCajero, startDate, endDate]);
+
+  // ─── Estados de Consolidación de Caja, Métodos de Pago y Movimientos ──────
+  const [facturasPeriodo, setFacturasPeriodo] = useState<any[]>([]);
+  const [sesionesCajaPeriodo, setSesionesCajaPeriodo] = useState<any[]>([]);
+  const [movimientosCajaPeriodo, setMovimientosCajaPeriodo] = useState<any[]>([]);
+  const [loadingConsolidado, setLoadingConsolidado] = useState(false);
+  const [exportandoCuadre, setExportandoCuadre] = useState(false);
+
+  useEffect(() => {
+    let cancelado = false;
+
+    const cargarConsolidadoPeriodo = async () => {
+      if (!startDate || !endDate) return;
+      setLoadingConsolidado(true);
+      try {
+        // 1. Obtener todas las facturas del rango (paginado para no cortar registros)
+        let todasFacturas: any[] = [];
+        let p = 1;
+        let lastPage = 1;
+        do {
+          const params = new URLSearchParams({
+            startDate,
+            endDate,
+            filtro: "Todas",
+            tipo_factura: filtroTipoFactura || "Todas",
+            page: String(p),
+            limit: "200",
+          });
+          const resV = await API.get(`/ventas?${params.toString()}`);
+          if (cancelado) return;
+          const lote = resV.data?.data ?? (Array.isArray(resV.data) ? resV.data : []);
+          lastPage = resV.data?.last_page ?? 1;
+          todasFacturas = [...todasFacturas, ...lote];
+          p += 1;
+        } while (p <= lastPage && p <= 50);
+
+        // 2. Obtener sesiones de caja del rango
+        const cajeroObj = filtroCajero
+          ? cajeros.find((c: any) => String(c.id) === String(filtroCajero))
+          : null;
+        const cajaParams = new URLSearchParams({ desde: startDate, hasta: endDate });
+        if (cajeroObj?.usuario_id) {
+          cajaParams.append("usuario_id", String(cajeroObj.usuario_id));
+        }
+
+        let sesiones: any[] = [];
+        const cajeroSinUsuarioCaja = Boolean(filtroCajero && cajeroObj && !cajeroObj.usuario_id);
+        if (!cajeroSinUsuarioCaja) {
+          try {
+            const resCaja = await API.get(`/caja/reportes?${cajaParams.toString()}`);
+            if (cancelado) return;
+            sesiones = Array.isArray(resCaja.data) ? resCaja.data : [];
+          } catch (errCaja) {
+            console.error("Error cargando sesiones de caja:", errCaja);
+            sesiones = [];
+          }
+        }
+
+        // 3. Obtener movimientos manuales (Entradas/Salidas) por sesión en lotes controlados
+        const todosMovs: any[] = [];
+        const CHUNK_SIZE = 8;
+        for (let i = 0; i < sesiones.length; i += CHUNK_SIZE) {
+          if (cancelado) return;
+          const slice = sesiones.slice(i, i + CHUNK_SIZE);
+          const respuestas = await Promise.all(
+            slice.map((s: any) =>
+              API.get(`/caja/movimientos/${s.id}`)
+                .then((r) =>
+                  (Array.isArray(r.data) ? r.data : []).map((m: any) => ({
+                    ...m,
+                    username: s.username || "General",
+                    sesion_id: s.id,
+                  }))
+                )
+                .catch(() => [])
+            )
+          );
+          respuestas.forEach((arr) => todosMovs.push(...arr));
+        }
+
+        if (!cancelado) {
+          setFacturasPeriodo(todasFacturas);
+          setSesionesCajaPeriodo(sesiones);
+          setMovimientosCajaPeriodo(todosMovs);
+        }
+      } catch (err) {
+        console.error("Error consolidando reporte general:", err);
+      } finally {
+        if (!cancelado) setLoadingConsolidado(false);
+      }
+    };
+
+    cargarConsolidadoPeriodo();
+    return () => {
+      cancelado = true;
+    };
+  }, [startDate, endDate, filtroTipoFactura, filtroCajero, cajeros]);
+
+  const cajeroNombreSeleccionado = useMemo(() => {
+    if (!filtroCajero) return "";
+    const found = cajeros.find((c: any) => String(c.id) === String(filtroCajero));
+    return found?.nombre || "";
+  }, [filtroCajero, cajeros]);
+
+  const consolidado = useMemo(() => {
+    return calcularConsolidadoGeneral({
+      facturas: facturasPeriodo,
+      abonos: abonosData?.detalleAbonos || [],
+      sesionesCaja: sesionesCajaPeriodo,
+      movimientosCaja: movimientosCajaPeriodo,
+      cajeroNombreFiltro: cajeroNombreSeleccionado,
+      startDate,
+      endDate,
+    });
+  }, [
+    facturasPeriodo,
+    abonosData,
+    sesionesCajaPeriodo,
+    movimientosCajaPeriodo,
+    cajeroNombreSeleccionado,
+    startDate,
+    endDate,
+  ]);
+
+  const tieneFiltroProductoActivo = Boolean(filtroCategoria || filtroTipo);
+
+  const handleExportCuadreGeneralExcel = async () => {
+    setExportandoCuadre(true);
+    try {
+      // 1. Consultar facturas del periodo con detalle de productos (includeItems=true)
+      let facturasConProductos: any[] = [];
+      let p = 1;
+      let lastPage = 1;
+      do {
+        const params = new URLSearchParams({
+          startDate,
+          endDate,
+          filtro: "Todas",
+          tipo_factura: filtroTipoFactura || "Todas",
+          page: String(p),
+          limit: "200",
+          includeItems: "true",
+        });
+        const resV = await API.get(`/ventas?${params.toString()}`);
+        const lote = resV.data?.data ?? (Array.isArray(resV.data) ? resV.data : []);
+        lastPage = resV.data?.last_page ?? 1;
+        facturasConProductos = [...facturasConProductos, ...lote];
+        p += 1;
+      } while (p <= lastPage && p <= 50);
+
+      const filtroCajeroNorm = (cajeroNombreSeleccionado || "").trim().toLowerCase();
+      const facturasFiltradas = filtroCajeroNorm
+        ? facturasConProductos.filter((f: any) => String(f?.cajero || "").trim().toLowerCase() === filtroCajeroNorm)
+        : facturasConProductos;
+
+      const facturasDirectasConItems = facturasFiltradas.filter((f: any) => !esFacturaSeparadoCompletado(f));
+      const facturasSeparadoConItems = facturasFiltradas.filter((f: any) => esFacturaSeparadoCompletado(f));
+
+      // 2. Consultar separados para obtener el detalle de productos, total, saldo y estado de cada abono
+      const separadosMap = new Map<number, any>();
+      const listaAbonos = abonosData?.detalleAbonos || [];
+      if (listaAbonos.length > 0) {
+        try {
+          const resSep = await API.get("/separados");
+          const listaSep = Array.isArray(resSep.data) ? resSep.data : (resSep.data?.data || []);
+          for (const s of listaSep) {
+            separadosMap.set(Number(s.id), s);
+          }
+        } catch (errSep) {
+          console.error("Error cargando detalle de separados para Excel:", errSep);
+        }
+      }
+
+      const filas: any[][] = [];
+      const fechaHoyGen = new Date().toLocaleString("es-CO", { timeZone: "America/Bogota" });
+
+      filas.push(["REPORTE GENERAL Y CUADRE DE CAJA CONSOLIDADO"]);
+      filas.push([
+        "Rango de Fechas",
+        `${startDate} al ${endDate}`,
+        "Cajero",
+        cajeroNombreSeleccionado || "TODOS",
+        "Tipo Factura",
+        filtroTipoFactura,
+        "Generado",
+        fechaHoyGen,
+      ]);
+      filas.push([]);
+
+      // 1. Resumen Financiero
+      filas.push(["1. RESUMEN FINANCIERO (FLUJO REAL DE CAJA)"]);
+      filas.push(["Concepto", "Valor ($)", "Observación"]);
+      filas.push(["Ventas Directas (Con IVA)", consolidado.ventasDirectasBrutas, `${consolidado.facturasDirectas.length} facturas directas (excluye cierres de separado)`]);
+      filas.push(["(+) Abonos de Separados Recibidos", consolidado.abonosRecibidos, `${consolidado.cantidadAbonosPositivos} abonos ingresados en el rango`]);
+      if (consolidado.devolucionesSeparados > 0) {
+        filas.push(["(-) Devoluciones de Separados", -consolidado.devolucionesSeparados, "Dinero devuelto por separados anulados"]);
+      }
+      filas.push(["(=) Total Ingresos Reales (Con IVA)", consolidado.totalIngresosReales, "Ventas Directas + Abonos Netos"]);
+      filas.push(["(-) IVA Recaudado", -consolidado.ivaVentasDirectas, "IVA de ventas directas"]);
+      filas.push(["(=) VENTAS NETAS SIN IVA (Ventas Directas + Abonos - IVA)", consolidado.ventasNetasSinIva, "Cálculo automático sin sumar cierres de separado"]);
+      if (consolidado.facturasSeparadoExcluidas.length > 0) {
+        filas.push([
+          "Informativo: Separados Finalizados (No sumados)",
+          consolidado.totalSeparadosFacturadosExcluidos,
+          `${consolidado.facturasSeparadoExcluidas.length} facturas con método 'Separado' excluidas para evitar doble conteo`,
+        ]);
+      }
+      filas.push([]);
+
+      // 2. Sumatoria por Método de Pago
+      filas.push(["2. SUMATORIA TOTAL POR MÉTODO DE PAGO (VENTAS + ABONOS)"]);
+      filas.push(["Método de Pago", "Ventas Directas ($)", "Abonos Separados ($)", "Total Recaudado ($)"]);
+      filas.push(["Efectivo (incl. parte efectivo Mixto)", consolidado.metodosPago.efectivo.ventas, consolidado.metodosPago.efectivo.abonos, consolidado.metodosPago.efectivo.total]);
+      filas.push(["Transferencia (incl. parte digital Mixto)", consolidado.metodosPago.transferencia.ventas, consolidado.metodosPago.transferencia.abonos, consolidado.metodosPago.transferencia.total]);
+      filas.push(["Tarjeta", consolidado.metodosPago.tarjeta.ventas, consolidado.metodosPago.tarjeta.abonos, consolidado.metodosPago.tarjeta.total]);
+      filas.push(["Addi", consolidado.metodosPago.addi.ventas, consolidado.metodosPago.addi.abonos, consolidado.metodosPago.addi.total]);
+      filas.push(["Sistecrédito", consolidado.metodosPago.sistecredito.ventas, consolidado.metodosPago.sistecredito.abonos, consolidado.metodosPago.sistecredito.total]);
+      if (consolidado.metodosPago.credito.total > 0) {
+        filas.push(["Crédito / CxC (Pendiente)", consolidado.metodosPago.credito.ventas, consolidado.metodosPago.credito.abonos, consolidado.metodosPago.credito.total]);
+      }
+      filas.push(["TOTAL MÉTODOS DE PAGO", consolidado.ventasDirectasBrutas, consolidado.abonosNetos, consolidado.totalIngresosReales]);
+      if (consolidado.mixtoDetalle.count > 0) {
+        filas.push([
+          `Desglose informativo Pagos Mixtos (${consolidado.mixtoDetalle.count})`,
+          consolidado.mixtoDetalle.efectivo,
+          consolidado.mixtoDetalle.transferencia,
+          consolidado.mixtoDetalle.total,
+          "Ya distribuido arriba en Efectivo y Transferencia",
+        ]);
+      }
+      filas.push([]);
+
+      // 3. Resumen Detallado de Caja
+      filas.push(["3. RESUMEN DETALLADO DE CAJA (CUADRE EXACTO)"]);
+      filas.push(["Concepto", "Valor ($)"]);
+      filas.push([`(+) Base Inicial de Caja (${consolidado.cantidadTurnosCaja} turno(s))`, consolidado.baseCajaTotal]);
+      filas.push(["(+) Efectivo por Ventas Directas", consolidado.metodosPago.efectivo.ventas]);
+      filas.push(["(+) Efectivo por Abonos de Separados", consolidado.efectivoAbonosPositivos]);
+      if (consolidado.devolucionesEfectivo > 0) {
+        filas.push(["(-) Devoluciones de Separados en Efectivo", -consolidado.devolucionesEfectivo]);
+      }
+      filas.push(["(+) Entradas Manuales de Dinero", consolidado.totalEntradasManuales]);
+      filas.push(["(-) Salidas / Gastos Manuales de Dinero", -consolidado.totalSalidasManuales]);
+      filas.push(["(=) TOTAL EXACTO EN CAJA (EFECTIVO FÍSICO)", consolidado.totalEnCajaFisica]);
+      filas.push(["(+) Total Bancos / Plataformas Digitales", consolidado.totalDigitalBancos]);
+      filas.push(["(=) GRAN TOTAL CONSOLIDADO (CAJA + DIGITAL)", consolidado.totalGeneralConsolidado]);
+      filas.push([]);
+
+      // 4. Entradas y Salidas Manuales
+      filas.push(["4. DETALLE DE ENTRADAS Y SALIDAS DE DINERO"]);
+      filas.push(["Fecha / Hora", "Cajero", "Tipo", "Descripción / Motivo", "Monto ($)"]);
+      const todosMovs = [...consolidado.entradasManuales, ...consolidado.salidasManuales].sort(
+        (a, b) => new Date(b.fecha).getTime() - new Date(a.fecha).getTime()
+      );
+      if (todosMovs.length === 0) {
+        filas.push(["Sin entradas ni salidas manuales registradas en este rango"]);
+      } else {
+        todosMovs.forEach((m: any) => {
+          const monto = Math.abs(Number(m.monto) || 0);
+          filas.push([
+            m.fecha ? new Date(m.fecha).toLocaleString("es-CO", { timeZone: "America/Bogota" }) : "",
+            m.username || "General",
+            m.tipo === "Ingreso" ? "ENTRADA (+)" : "SALIDA (-)",
+            m.descripcion || "",
+            m.tipo === "Ingreso" ? monto : -monto,
+          ]);
+        });
+      }
+      filas.push([]);
+
+      // 5. Abonos de Separados (Detallado por Producto)
+      filas.push(["5. ABONOS DE SEPARADOS DEL PERIODO (DETALLADO POR PRODUCTO)"]);
+      filas.push([
+        "ID Abono",
+        "Tipo",
+        "Separado",
+        "Fecha",
+        "Cliente",
+        "Cajero",
+        "Método",
+        "Efectivo ($)",
+        "Digital ($)",
+        "Referencia Producto",
+        "Producto",
+        "Cantidad",
+        "Precio Unitario ($)",
+        "Subtotal Producto ($)",
+        "Monto Abono ($)",
+        "Total Separado ($)",
+        "Saldo Pendiente ($)",
+        "Estado Separado",
+      ]);
+      const filasAbonosDetalladas = construirFilasDetalleAbonosExcel(listaAbonos, separadosMap);
+      if (filasAbonosDetalladas.length === 0) {
+        filas.push(["Sin abonos de separados en este rango"]);
+      } else {
+        filasAbonosDetalladas.forEach((r) => filas.push(r));
+      }
+      filas.push([]);
+
+      // 6. Facturas de Venta Directa (Detallado por Producto)
+      filas.push(["6. FACTURAS DE VENTA DIRECTA DEL PERIODO (DETALLADO POR PRODUCTO)"]);
+      filas.push([
+        "ID Factura",
+        "Tipo",
+        "Número",
+        "Fecha",
+        "Cliente",
+        "Cajero",
+        "Método",
+        "Efectivo ($)",
+        "Digital ($)",
+        "Referencia Producto",
+        "Producto",
+        "Cantidad",
+        "Precio Unitario ($)",
+        "Subtotal Producto ($)",
+        "IVA Factura ($)",
+        "Total Factura ($)",
+        "Estado",
+        "Teléfono Cliente",
+      ]);
+      const filasFacturasDetalladas = construirFilasDetalleFacturasExcel(facturasDirectasConItems);
+      if (filasFacturasDetalladas.length === 0) {
+        filas.push(["Sin facturas directas en este rango"]);
+      } else {
+        filasFacturasDetalladas.forEach((r) => filas.push(r));
+      }
+
+      // 7. Informativo: Separados Finalizados (si hubo en el rango)
+      if (facturasSeparadoConItems.length > 0) {
+        filas.push([]);
+        filas.push(["7. SEPARADOS FINALIZADOS DEL PERIODO (INFORMATIVO — NO SUMADOS AL RECAUDO)"]);
+        filas.push([
+          "ID Factura",
+          "Tipo",
+          "Número",
+          "Fecha",
+          "Cliente",
+          "Cajero",
+          "Método",
+          "Efectivo ($)",
+          "Digital ($)",
+          "Referencia Producto",
+          "Producto",
+          "Cantidad",
+          "Precio Unitario ($)",
+          "Subtotal Producto ($)",
+          "IVA Factura ($)",
+          "Total Factura ($)",
+          "Estado",
+          "Teléfono Cliente",
+        ]);
+        construirFilasDetalleFacturasExcel(facturasSeparadoConItems).forEach((r) => filas.push(r));
+      }
+
+      const ws = XLSX.utils.aoa_to_sheet(filas);
+      ws["!cols"] = [
+        { wch: 46 }, // A: ID / Concepto
+        { wch: 16 }, // B: Tipo / Valor
+        { wch: 18 }, // C: Número / Separado
+        { wch: 24 }, // D: Fecha
+        { wch: 28 }, // E: Cliente
+        { wch: 24 }, // F: Cajero
+        { wch: 16 }, // G: Método
+        { wch: 15 }, // H: Efectivo
+        { wch: 15 }, // I: Digital
+        { wch: 18 }, // J: Referencia Producto
+        { wch: 36 }, // K: Producto
+        { wch: 10 }, // L: Cantidad
+        { wch: 18 }, // M: Precio Unitario
+        { wch: 18 }, // N: Subtotal Producto
+        { wch: 16 }, // O: Monto Abono / IVA Factura
+        { wch: 18 }, // P: Total Separado / Total Factura
+        { wch: 16 }, // Q: Saldo Pendiente / Estado
+        { wch: 18 }, // R: Estado Separado / Teléfono
+      ];
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, "Cuadre General y Caja");
+      XLSX.writeFile(wb, `Cuadre_General_Caja_${startDate}_al_${endDate}.xlsx`);
+    } catch (err) {
+      console.error("Error exportando cuadre general:", err);
+      alert("Error al generar el Excel consolidado de cuadre general.");
+    } finally {
+      setExportandoCuadre(false);
+    }
+  };
 
   const handleExportVentasExcel = async () => {
     setLoading(true);
@@ -431,12 +1295,49 @@ function Reportes() {
             <div className="space-y-12">
 
               {/* Main Metric Cards - Executive Suite */}
-              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-6">
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
+
+                <div className="bg-white p-8 rounded-[40px] border border-slate-200 shadow-sm hover:shadow-xl transition-all duration-500 group relative overflow-hidden">
+                  <div className="relative z-10">
+                    <span className="text-[10px] uppercase tracking-[0.3em] text-indigo-500 mb-2 block">
+                      {tieneFiltroProductoActivo ? "Total Ventas Filtradas (Con IVA)" : "Total Ingresos a Caja (Con IVA)"}
+                    </span>
+                    <div className="text-3xl text-indigo-700 tracking-tighter truncate">
+                      {loadingConsolidado && !tieneFiltroProductoActivo
+                        ? "Calculando..."
+                        : formatCOP(tieneFiltroProductoActivo ? (data.general.total_ingresos || 0) : consolidado.totalIngresosReales)}
+                    </div>
+                    {!tieneFiltroProductoActivo ? (
+                      <div className="mt-4 flex flex-wrap items-center gap-2">
+                        <span className="px-2.5 py-1 bg-indigo-50 text-indigo-700 rounded-lg text-[10px] uppercase font-medium">
+                          Ventas: {formatCOP(consolidado.ventasDirectasBrutas)}
+                        </span>
+                        <span className="px-2.5 py-1 bg-purple-50 text-purple-700 rounded-lg text-[10px] uppercase font-medium">
+                          Abonos Sep.: {formatCOP(consolidado.abonosNetos)}
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="mt-4 flex items-center gap-2">
+                        <span className="px-2 py-1 bg-indigo-50 text-indigo-600 rounded-lg text-[10px] uppercase italic">Filtro Producto / Categoría</span>
+                      </div>
+                    )}
+                    {!tieneFiltroProductoActivo && consolidado.facturasSeparadoExcluidas.length > 0 && (
+                      <div className="mt-2 text-[9px] text-slate-400 italic">
+                        * Excluye {consolidado.facturasSeparadoExcluidas.length} cierre(s) de separado ({formatCOP(consolidado.totalSeparadosFacturadosExcluidos)}) para sumar solo abonos reales.
+                      </div>
+                    )}
+                  </div>
+                  <div className="absolute -right-4 -bottom-4 text-8xl opacity-[0.03] group-hover:opacity-[0.08] transition-opacity duration-700 select-none">💵</div>
+                </div>
 
                 <div className="bg-white p-8 rounded-[40px] border border-slate-200 shadow-sm hover:shadow-xl transition-all duration-500 group relative overflow-hidden">
                   <div className="relative z-10">
                     <span className="text-[10px] uppercase tracking-[0.3em] text-rose-500 mb-2 block">IVA Recaudado</span>
-                    <div className="text-3xl text-rose-600 tracking-tighter truncate">{formatCOP(data.general.total_iva || 0)}</div>
+                    <div className="text-3xl text-rose-600 tracking-tighter truncate">
+                      {loadingConsolidado && !tieneFiltroProductoActivo
+                        ? "Calculando..."
+                        : formatCOP(tieneFiltroProductoActivo ? (data.general.total_iva || 0) : consolidado.ivaVentasDirectas)}
+                    </div>
                     <div className="mt-4 flex items-center gap-2">
                       <span className="px-2 py-1 bg-rose-50 text-rose-600 rounded-lg text-[10px] uppercase italic">Impuestos Indirectos</span>
                     </div>
@@ -444,12 +1345,22 @@ function Reportes() {
                   <div className="absolute -right-4 -bottom-4 text-8xl opacity-[0.03] group-hover:opacity-[0.08] transition-opacity duration-700 select-none">🏦</div>
                 </div>
 
-                <div className="bg-white p-8 rounded-[40px] border border-slate-200 shadow-sm hover:shadow-xl transition-all duration-500 group relative overflow-hidden">
+                <div className="bg-white p-8 rounded-[40px] border-2 border-indigo-100 shadow-sm hover:shadow-xl transition-all duration-500 group relative overflow-hidden">
                   <div className="relative z-10">
-                    <span className="text-[10px] uppercase tracking-[0.3em] text-slate-400 mb-2 block">Ventas Netas (Sin IVA)</span>
-                    <div className="text-3xl text-slate-900 tracking-tighter truncate">{formatCOP(data.general.total_ingresos)}</div>
-                    <div className="mt-4 flex items-center gap-2">
-                      <span className="px-2 py-1 bg-indigo-50 text-indigo-600 rounded-lg text-[10px] uppercase italic">Base Grabable</span>
+                    <span className="text-[10px] uppercase tracking-[0.3em] text-slate-500 mb-2 block">Ventas Netas (Sin IVA)</span>
+                    <div className="text-3xl text-slate-900 tracking-tighter truncate font-medium">
+                      {loadingConsolidado && !tieneFiltroProductoActivo
+                        ? "Calculando..."
+                        : formatCOP(
+                            tieneFiltroProductoActivo
+                              ? redondear2((Number(data.general.total_ingresos) || 0) - (Number(data.general.total_iva) || 0))
+                              : consolidado.ventasNetasSinIva
+                          )}
+                    </div>
+                    <div className="mt-4 flex flex-wrap items-center gap-2">
+                      <span className="px-2.5 py-1 bg-slate-900 text-white rounded-lg text-[9px] uppercase tracking-wider">
+                        {tieneFiltroProductoActivo ? "Ventas Filtradas − IVA" : "Ventas Directas + Abonos − IVA"}
+                      </span>
                     </div>
                   </div>
                   <div className="absolute -right-4 -bottom-4 text-8xl opacity-[0.03] group-hover:opacity-[0.08] transition-opacity duration-700 select-none">💰</div>
@@ -471,9 +1382,15 @@ function Reportes() {
                 <div className="bg-white p-8 rounded-[40px] border border-slate-200 shadow-sm hover:shadow-xl transition-all duration-500 group relative overflow-hidden">
                   <div className="relative z-10">
                     <span className="text-[10px] uppercase tracking-[0.3em] text-sky-500 mb-2 block">Transacciones</span>
-                    <div className="text-3xl text-sky-600 tracking-tighter truncate">{data.general.total_ventas}</div>
-                    <div className="mt-4 flex items-center gap-2 text-xs text-slate-400 italic">
-                      Tickets emitidos con éxito
+                    <div className="text-3xl text-sky-600 tracking-tighter truncate">
+                      {tieneFiltroProductoActivo
+                        ? data.general.total_ventas
+                        : consolidado.facturasDirectas.length + consolidado.cantidadAbonosPositivos}
+                    </div>
+                    <div className="mt-4 flex flex-wrap items-center gap-2 text-xs text-slate-400 italic">
+                      {tieneFiltroProductoActivo
+                        ? "Tickets emitidos con éxito"
+                        : `${consolidado.facturasDirectas.length} ventas directas + ${consolidado.cantidadAbonosPositivos} abonos`}
                     </div>
                   </div>
                   <div className="absolute -right-4 -bottom-4 text-8xl opacity-[0.03] group-hover:opacity-[0.08] transition-opacity duration-700 select-none">🧾</div>
@@ -483,13 +1400,241 @@ function Reportes() {
                   <div className="relative z-10">
                     <span className="text-[10px] uppercase tracking-[0.3em] text-amber-500 mb-2 block">Ticket Promedio</span>
                     <div className="text-3xl text-amber-600 tracking-tighter truncate">
-                      {formatCOP(data.general.total_ventas > 0 ? (data.general.total_ingresos / data.general.total_ventas) : 0)}
+                      {formatCOP(
+                        tieneFiltroProductoActivo
+                          ? (data.general.total_ventas > 0 ? (data.general.total_ingresos / data.general.total_ventas) : 0)
+                          : (consolidado.facturasDirectas.length > 0 ? (consolidado.ventasDirectasBrutas / consolidado.facturasDirectas.length) : 0)
+                      )}
                     </div>
                     <div className="mt-4 flex items-center gap-2 text-xs text-slate-400 italic">
-                      Gasto medio por cliente
+                      Gasto medio por venta directa
                     </div>
                   </div>
                   <div className="absolute -right-4 -bottom-4 text-8xl opacity-[0.03] group-hover:opacity-[0.08] transition-opacity duration-700 select-none">⚖️</div>
+                </div>
+
+              </div>
+
+              {/* NUEVO PANEL: SUMATORIA TOTAL POR MÉTODO DE PAGO (VENTAS + ABONOS) */}
+              <div className="bg-white p-8 rounded-[40px] border border-slate-200 shadow-sm hover:shadow-xl transition-shadow duration-500 space-y-6">
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-100 pb-6">
+                  <div className="space-y-1">
+                    <h3 className="text-2xl text-slate-900 tracking-tight flex items-center gap-3">
+                      <span className="w-2.5 h-8 bg-indigo-600 rounded-full"></span> Sumatoria Total por Método de Pago
+                    </h3>
+                    <p className="text-slate-400 text-xs font-medium uppercase tracking-widest ml-5">
+                      Consolidado automático de Ventas Directas + Abonos de Separados (los pagos mixtos se distribuyen en Efectivo y Transferencia).
+                    </p>
+                  </div>
+                  <button
+                    onClick={handleExportCuadreGeneralExcel}
+                    disabled={loadingConsolidado || exportandoCuadre}
+                    className="px-6 py-3 bg-indigo-600 text-white rounded-2xl font-medium text-[11px] uppercase tracking-widest hover:bg-slate-900 transition-all shadow-xl shadow-indigo-100 flex items-center gap-3 italic active:scale-95 disabled:opacity-50"
+                  >
+                    <span>📥</span> {exportandoCuadre ? "Generando..." : "Exportar Cuadre General (.xlsx)"}
+                  </button>
+                </div>
+
+                {tieneFiltroProductoActivo && (
+                  <div className="px-4 py-3 bg-amber-50 border border-amber-100 rounded-2xl text-[11px] text-amber-700">
+                    ℹ️ El consolidado de <strong>Métodos de Pago y Cuadre de Caja</strong> refleja el dinero real del periodo y cajero seleccionados (los filtros de categoría/servicio aplican a las tablas y gráficas de productos).
+                  </div>
+                )}
+
+                {loadingConsolidado ? (
+                  <div className="py-12 flex items-center justify-center gap-3 text-slate-400 text-xs uppercase tracking-widest">
+                    <div className="w-5 h-5 border-2 border-indigo-200 border-t-indigo-600 rounded-full animate-spin"></div>
+                    Consolidando métodos de pago...
+                  </div>
+                ) : (
+                  <>
+                    <div className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 ${consolidado.metodosPago.credito.total > 0 ? "xl:grid-cols-6" : "xl:grid-cols-5"} gap-4`}>
+                      {[
+                        { key: "efectivo", label: "Efectivo", emoji: "💵", color: "emerald", data: consolidado.metodosPago.efectivo },
+                        { key: "transferencia", label: "Transferencia", emoji: "📲", color: "indigo", data: consolidado.metodosPago.transferencia },
+                        { key: "tarjeta", label: "Tarjeta", emoji: "💳", color: "sky", data: consolidado.metodosPago.tarjeta },
+                        { key: "addi", label: "Addi", emoji: "🟣", color: "purple", data: consolidado.metodosPago.addi },
+                        { key: "sistecredito", label: "Sistecrédito", emoji: "🔵", color: "blue", data: consolidado.metodosPago.sistecredito },
+                        ...(consolidado.metodosPago.credito.total > 0
+                          ? [{ key: "credito", label: "Crédito / CxC", emoji: "📝", color: "amber", data: consolidado.metodosPago.credito }]
+                          : []),
+                      ].map((m) => (
+                        <div key={m.key} className="p-5 rounded-3xl bg-slate-50/70 border border-slate-100 hover:bg-white hover:shadow-md transition-all flex flex-col justify-between">
+                          <div className="flex items-center justify-between mb-3">
+                            <span className="text-[10px] font-bold uppercase tracking-widest text-slate-500">{m.label}</span>
+                            <span className="text-lg">{m.emoji}</span>
+                          </div>
+                          <div className="text-2xl font-medium text-slate-900 tracking-tighter mb-3">
+                            {formatCOP(m.data.total)}
+                          </div>
+                          <div className="space-y-1 pt-2 border-t border-slate-200/70 text-[10px]">
+                            <div className="flex justify-between text-slate-500">
+                              <span>Ventas:</span>
+                              <span className="font-medium text-slate-700">{formatCOP(m.data.ventas)}</span>
+                            </div>
+                            <div className="flex justify-between text-slate-500">
+                              <span>Abonos Sep.:</span>
+                              <span className={`font-medium ${m.data.abonos < 0 ? "text-rose-600" : "text-purple-600"}`}>{formatCOP(m.data.abonos)}</span>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pt-4 border-t border-slate-100">
+                      <div className="flex flex-wrap items-center gap-3 text-xs">
+                        <span className="px-4 py-2 bg-emerald-50 text-emerald-700 rounded-2xl border border-emerald-100 font-medium">
+                          💵 Total Efectivo: {formatCOP(consolidado.metodosPago.efectivo.total)}
+                        </span>
+                        <span className="px-4 py-2 bg-indigo-50 text-indigo-700 rounded-2xl border border-indigo-100 font-medium">
+                          🏦 Total Digital / Bancos: {formatCOP(consolidado.totalDigitalBancos)}
+                        </span>
+                        {consolidado.mixtoDetalle.count > 0 && (
+                          <span className="px-4 py-2 bg-slate-100 text-slate-600 rounded-2xl border border-slate-200 text-[11px]">
+                            🔀 Incluye {consolidado.mixtoDetalle.count} pago(s) Mixto(s) por {formatCOP(consolidado.mixtoDetalle.total)} (Efe: {formatCOP(consolidado.mixtoDetalle.efectivo)} | Dig: {formatCOP(consolidado.mixtoDetalle.transferencia)})
+                          </span>
+                        )}
+                      </div>
+                      <div className="px-5 py-2.5 bg-slate-900 text-white rounded-2xl text-sm font-medium tracking-tight self-start lg:self-auto">
+                        Total Recaudado: {formatCOP(consolidado.totalIngresosReales)}
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {/* NUEVO PANEL: ENTRADAS, SALIDAS DE DINERO Y CUADRE EXACTO EN CAJA */}
+              <div className="grid grid-cols-1 xl:grid-cols-12 gap-8">
+
+                {/* Izquierda: Detalle de Entradas y Salidas Manuales */}
+                <div className="xl:col-span-7 bg-white p-8 rounded-[40px] border border-slate-200 shadow-sm hover:shadow-xl transition-shadow duration-500 flex flex-col">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6 pb-5 border-b border-slate-100">
+                    <div className="space-y-1">
+                      <h3 className="text-2xl text-slate-900 tracking-tight flex items-center gap-3">
+                        <span className="w-2.5 h-8 bg-rose-500 rounded-full"></span> Entradas y Salidas de Dinero
+                      </h3>
+                      <p className="text-slate-400 text-xs font-medium uppercase tracking-widest ml-5">
+                        Movimientos manuales de efectivo registrados en caja durante el periodo.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <span className="px-3 py-1.5 bg-emerald-50 text-emerald-700 border border-emerald-100 rounded-xl text-[10px] font-bold uppercase">
+                        + {formatCOP(consolidado.totalEntradasManuales)}
+                      </span>
+                      <span className="px-3 py-1.5 bg-rose-50 text-rose-700 border border-rose-100 rounded-xl text-[10px] font-bold uppercase">
+                        − {formatCOP(consolidado.totalSalidasManuales)}
+                      </span>
+                    </div>
+                  </div>
+
+                  {loadingConsolidado ? (
+                    <div className="py-16 text-center text-slate-400 text-xs uppercase tracking-widest">Cargando movimientos de caja...</div>
+                  ) : consolidado.entradasManuales.length === 0 && consolidado.salidasManuales.length === 0 ? (
+                    <div className="flex-1 flex flex-col items-center justify-center py-16 text-center text-slate-400 bg-slate-50/50 rounded-3xl border border-dashed border-slate-200">
+                      <span className="text-3xl mb-2">📭</span>
+                      <p className="text-xs uppercase tracking-widest font-medium">Sin entradas ni salidas manuales en este rango.</p>
+                    </div>
+                  ) : (
+                    <div className="flex-1 overflow-x-auto max-h-[380px] overflow-y-auto custom-scrollbar">
+                      <table className="w-full text-left min-w-[500px]">
+                        <thead>
+                          <tr className="text-[10px] text-slate-400 uppercase tracking-[0.2em] border-b border-slate-100">
+                            <th className="pb-3 pl-3">Tipo</th>
+                            <th className="pb-3">Fecha / Hora</th>
+                            <th className="pb-3">Cajero</th>
+                            <th className="pb-3">Descripción / Motivo</th>
+                            <th className="pb-3 text-right pr-3">Monto</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-50">
+                          {[...consolidado.entradasManuales, ...consolidado.salidasManuales]
+                            .sort((a, b) => new Date(b.fecha).getTime() - new Date(a.fecha).getTime())
+                            .map((m: any) => (
+                              <tr key={`${m.sesion_id}-${m.id}`} className="hover:bg-slate-50/70 transition-colors">
+                                <td className="py-3.5 pl-3">
+                                  <span className={`px-2.5 py-1 rounded-lg text-[9px] font-bold uppercase ${m.tipo === "Ingreso" ? "bg-emerald-50 text-emerald-700 border border-emerald-100" : "bg-rose-50 text-rose-700 border border-rose-100"}`}>
+                                    {m.tipo === "Ingreso" ? "📥 Entrada" : "📤 Salida"}
+                                  </span>
+                                </td>
+                                <td className="py-3.5 text-xs text-slate-500 whitespace-nowrap">
+                                  {m.fecha ? new Date(m.fecha).toLocaleString("es-CO", { dateStyle: "short", timeStyle: "short" }) : "—"}
+                                </td>
+                                <td className="py-3.5 text-xs text-slate-600 uppercase">{m.username || "General"}</td>
+                                <td className="py-3.5 text-xs text-slate-800 font-medium">{m.descripcion}</td>
+                                <td className={`py-3.5 text-right pr-3 text-sm font-medium whitespace-nowrap ${m.tipo === "Ingreso" ? "text-emerald-600" : "text-rose-600"}`}>
+                                  {m.tipo === "Ingreso" ? "+" : "-"}{formatCOP(Math.abs(Number(m.monto) || 0))}
+                                </td>
+                              </tr>
+                            ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+
+                {/* Derecha: Cuadre Exacto de Caja */}
+                <div className="xl:col-span-5 bg-white p-8 rounded-[40px] border border-slate-200 shadow-sm hover:shadow-xl transition-shadow duration-500 flex flex-col justify-between">
+                  <div>
+                    <div className="mb-6 pb-5 border-b border-slate-100">
+                      <h3 className="text-2xl text-slate-900 tracking-tight flex items-center gap-3">
+                        <span className="w-2.5 h-8 bg-emerald-500 rounded-full"></span> Resumen Exacto en Caja
+                      </h3>
+                      <p className="text-slate-400 text-xs font-medium uppercase tracking-widest ml-5 mt-1">
+                        Dinero físico esperado en caja + cuentas digitales.
+                      </p>
+                    </div>
+
+                    <div className="space-y-3 text-sm">
+                      <div className="flex justify-between items-center py-2 border-b border-slate-50">
+                        <span className="text-slate-500">
+                          (+) Base Inicial de Caja <span className="text-[10px] text-slate-400">({consolidado.cantidadTurnosCaja} turno{consolidado.cantidadTurnosCaja === 1 ? "" : "s"})</span>
+                        </span>
+                        <span className="font-medium text-slate-900">{formatCOP(consolidado.baseCajaTotal)}</span>
+                      </div>
+                      <div className="flex justify-between items-center py-2 border-b border-slate-50">
+                        <span className="text-slate-500">(+) Efectivo Ventas Directas</span>
+                        <span className="font-medium text-emerald-700">+{formatCOP(consolidado.metodosPago.efectivo.ventas)}</span>
+                      </div>
+                      <div className="flex justify-between items-center py-2 border-b border-slate-50">
+                        <span className="text-slate-500">(+) Efectivo Abonos Separados</span>
+                        <span className="font-medium text-purple-700">+{formatCOP(consolidado.efectivoAbonosPositivos)}</span>
+                      </div>
+                      {consolidado.devolucionesEfectivo > 0 && (
+                        <div className="flex justify-between items-center py-2 border-b border-slate-50">
+                          <span className="text-rose-500">(-) Devoluciones Separados (Efectivo)</span>
+                          <span className="font-medium text-rose-600">-{formatCOP(consolidado.devolucionesEfectivo)}</span>
+                        </div>
+                      )}
+                      <div className="flex justify-between items-center py-2 border-b border-slate-50">
+                        <span className="text-slate-500">(+) Entradas Manuales de Dinero</span>
+                        <span className="font-medium text-emerald-600">+{formatCOP(consolidado.totalEntradasManuales)}</span>
+                      </div>
+                      <div className="flex justify-between items-center py-2 border-b border-slate-50">
+                        <span className="text-slate-500">(-) Salidas / Gastos de Dinero</span>
+                        <span className="font-medium text-rose-600">-{formatCOP(consolidado.totalSalidasManuales)}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="mt-6 space-y-3">
+                    <div className="p-5 bg-slate-950 text-white rounded-3xl flex items-center justify-between shadow-lg">
+                      <div>
+                        <span className="text-[9px] uppercase tracking-[0.25em] text-emerald-400 block mb-1">Total Exacto en Caja (Efectivo Físico)</span>
+                        <span className="text-3xl font-medium tracking-tighter">{formatCOP(consolidado.totalEnCajaFisica)}</span>
+                      </div>
+                      <span className="text-4xl opacity-80">💰</span>
+                    </div>
+
+                    <div className="p-4 bg-indigo-50 border border-indigo-100 rounded-2xl flex items-center justify-between text-xs">
+                      <span className="text-indigo-700 font-medium uppercase tracking-wider">(+) Bancos / Plataformas Digitales</span>
+                      <span className="text-base font-bold text-indigo-800">{formatCOP(consolidado.totalDigitalBancos)}</span>
+                    </div>
+
+                    <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-2xl flex items-center justify-between">
+                      <span className="text-[11px] text-emerald-800 font-bold uppercase tracking-wider">🏦 Gran Total Consolidado (Caja + Digital)</span>
+                      <span className="text-xl font-bold text-emerald-700 tracking-tighter">{formatCOP(consolidado.totalGeneralConsolidado)}</span>
+                    </div>
+                  </div>
                 </div>
 
               </div>

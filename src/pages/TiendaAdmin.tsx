@@ -230,8 +230,8 @@ export default function TiendaAdmin() {
       // Alerta de nuevo pedido
       try {
         const audio = new Audio("https://assets.mixkit.co/active_storage/sfx/2869/2869-preview.mp3");
-        audio.play().catch(() => {});
-      } catch (e) {}
+        audio.play().catch(() => { });
+      } catch (e) { }
       alert(`🔔 ¡NUEVO PEDIDO WEB RECIBIDO!\n\nCódigo: ${data.codigo_orden}\nCliente: ${data.cliente_nombre}\nTotal: ${formatCOP(data.total)}`);
     };
 
@@ -418,13 +418,12 @@ export default function TiendaAdmin() {
             <span className="text-3xl">🌐</span>
             <h1 className="text-3xl font-black tracking-tight text-slate-900">Impulsa Tienda Online</h1>
             <span
-              className={`px-3 py-1 text-xs font-black uppercase rounded-full tracking-wider ${
-                tienda?.estado === "publicada"
+              className={`px-3 py-1 text-xs font-black uppercase rounded-full tracking-wider ${tienda?.estado === "publicada"
                   ? "bg-emerald-100 text-emerald-700 border border-emerald-300"
                   : tienda?.estado === "pausada"
-                  ? "bg-amber-100 text-amber-700 border border-amber-300"
-                  : "bg-slate-100 text-slate-600 border border-slate-300"
-              }`}
+                    ? "bg-amber-100 text-amber-700 border border-amber-300"
+                    : "bg-slate-100 text-slate-600 border border-slate-300"
+                }`}
             >
               ● {tienda?.estado || "Borrador"}
             </span>
@@ -507,7 +506,8 @@ export default function TiendaAdmin() {
               <div className="flex flex-col items-center sm:items-end gap-1 flex-shrink-0">
                 <span className="text-xs text-emerald-400 font-bold">$ 70.000 COP / 30 días</span>
                 <WompiCheckout
-                  reference={`SUB_TIENDA_30_${localStorage.getItem('adminEmpresaId') || '1'}_${Date.now()}`}
+                  planCode="TIENDA_30"
+                  empresaId={tienda?.empresa_id || Number(localStorage.getItem('adminEmpresaId')) || null}
                   amountInCents={7000000}
                 />
               </div>
@@ -540,7 +540,8 @@ export default function TiendaAdmin() {
               </div>
               <div className="flex items-center gap-2 flex-shrink-0">
                 <WompiCheckout
-                  reference={`SUB_TIENDA_30_${localStorage.getItem('adminEmpresaId') || '1'}_${Date.now()}`}
+                  planCode="TIENDA_30"
+                  empresaId={tienda?.empresa_id || Number(localStorage.getItem('adminEmpresaId')) || null}
                   amountInCents={7000000}
                 />
               </div>
@@ -552,11 +553,10 @@ export default function TiendaAdmin() {
       {/* Mensajes de Alerta */}
       {msg && (
         <div
-          className={`p-4 rounded-2xl text-sm font-bold flex items-center justify-between ${
-            msg.tipo === "success"
+          className={`p-4 rounded-2xl text-sm font-bold flex items-center justify-between ${msg.tipo === "success"
               ? "bg-emerald-50 border border-emerald-300 text-emerald-800"
               : "bg-red-50 border border-red-300 text-red-800"
-          }`}
+            }`}
         >
           <span>{msg.texto}</span>
           <button onClick={() => setMsg(null)} className="text-lg font-black leading-none">
@@ -570,11 +570,10 @@ export default function TiendaAdmin() {
         {puedeAdministrar && (
           <button
             onClick={() => setActiveTab("config")}
-            className={`px-5 py-3 text-xs sm:text-sm font-black uppercase tracking-wider border-b-2 transition-all flex items-center gap-2 whitespace-nowrap ${
-              activeTab === "config"
+            className={`px-5 py-3 text-xs sm:text-sm font-black uppercase tracking-wider border-b-2 transition-all flex items-center gap-2 whitespace-nowrap ${activeTab === "config"
                 ? "border-indigo-600 text-indigo-600 bg-indigo-50/50 rounded-t-xl"
                 : "border-transparent text-slate-500 hover:text-slate-800"
-            }`}
+              }`}
           >
             ⚙️ 1. Identidad & Enlace
           </button>
@@ -582,11 +581,10 @@ export default function TiendaAdmin() {
         {puedeAdministrar && (
           <button
             onClick={() => setActiveTab("productos")}
-            className={`px-5 py-3 text-xs sm:text-sm font-black uppercase tracking-wider border-b-2 transition-all flex items-center gap-2 whitespace-nowrap ${
-              activeTab === "productos"
+            className={`px-5 py-3 text-xs sm:text-sm font-black uppercase tracking-wider border-b-2 transition-all flex items-center gap-2 whitespace-nowrap ${activeTab === "productos"
                 ? "border-indigo-600 text-indigo-600 bg-indigo-50/50 rounded-t-xl"
                 : "border-transparent text-slate-500 hover:text-slate-800"
-            }`}
+              }`}
           >
             📦 2. Catálogo Publicable ({tienda?.productos_publicados || 0})
           </button>
@@ -594,11 +592,10 @@ export default function TiendaAdmin() {
         {puedeAdministrar && (
           <button
             onClick={() => setActiveTab("pagos")}
-            className={`px-5 py-3 text-xs sm:text-sm font-black uppercase tracking-wider border-b-2 transition-all flex items-center gap-2 whitespace-nowrap ${
-              activeTab === "pagos"
+            className={`px-5 py-3 text-xs sm:text-sm font-black uppercase tracking-wider border-b-2 transition-all flex items-center gap-2 whitespace-nowrap ${activeTab === "pagos"
                 ? "border-indigo-600 text-indigo-600 bg-indigo-50/50 rounded-t-xl"
                 : "border-transparent text-slate-500 hover:text-slate-800"
-            }`}
+              }`}
           >
             <span>💳 3. Pasarela Wompi</span>
             {wompiActivo ? (
@@ -614,11 +611,10 @@ export default function TiendaAdmin() {
         )}
         <button
           onClick={() => setActiveTab("pedidos")}
-          className={`px-5 py-3 text-xs sm:text-sm font-black uppercase tracking-wider border-b-2 transition-all flex items-center gap-2 whitespace-nowrap ${
-            activeTab === "pedidos"
+          className={`px-5 py-3 text-xs sm:text-sm font-black uppercase tracking-wider border-b-2 transition-all flex items-center gap-2 whitespace-nowrap ${activeTab === "pedidos"
               ? "border-indigo-600 text-indigo-600 bg-indigo-50/50 rounded-t-xl"
               : "border-transparent text-slate-500 hover:text-slate-800"
-          }`}
+            }`}
         >
           <span>📑 4. Pedidos Web</span>
           {pedidosNuevosOpendientes > 0 && (
@@ -630,11 +626,10 @@ export default function TiendaAdmin() {
         {puedeAdministrar && (
           <button
             onClick={() => setActiveTab("preview")}
-            className={`px-5 py-3 text-xs sm:text-sm font-black uppercase tracking-wider border-b-2 transition-all flex items-center gap-2 whitespace-nowrap ${
-              activeTab === "preview"
+            className={`px-5 py-3 text-xs sm:text-sm font-black uppercase tracking-wider border-b-2 transition-all flex items-center gap-2 whitespace-nowrap ${activeTab === "preview"
                 ? "border-indigo-600 text-indigo-600 bg-indigo-50/50 rounded-t-xl"
                 : "border-transparent text-slate-500 hover:text-slate-800"
-            }`}
+              }`}
           >
             👁️ 5. Vista Previa Tienda
           </button>
@@ -862,9 +857,8 @@ export default function TiendaAdmin() {
                         <td className="py-3 px-4 font-black text-slate-900">{formatCOP(p.precio_venta)}</td>
                         <td className="py-3 px-4 text-center">
                           <span
-                            className={`px-2 py-0.5 rounded-full font-bold text-[10px] ${
-                              p.cantidad > 0 ? "bg-emerald-50 text-emerald-700" : "bg-red-50 text-red-700"
-                            }`}
+                            className={`px-2 py-0.5 rounded-full font-bold text-[10px] ${p.cantidad > 0 ? "bg-emerald-50 text-emerald-700" : "bg-red-50 text-red-700"
+                              }`}
                           >
                             {p.cantidad} unid.
                           </span>
@@ -872,11 +866,10 @@ export default function TiendaAdmin() {
                         <td className="py-3 px-4 text-center">
                           <button
                             onClick={() => handleToggleProducto(p.id, !isPub)}
-                            className={`px-3 py-1 rounded-full font-black text-[10px] uppercase tracking-wider transition-all ${
-                              isPub
+                            className={`px-3 py-1 rounded-full font-black text-[10px] uppercase tracking-wider transition-all ${isPub
                                 ? "bg-emerald-600 text-white shadow-sm hover:bg-emerald-700"
                                 : "bg-slate-100 text-slate-400 hover:bg-slate-200"
-                            }`}
+                              }`}
                           >
                             {isPub ? "Visible" : "Oculto"}
                           </button>
@@ -944,14 +937,12 @@ export default function TiendaAdmin() {
               <button
                 type="button"
                 onClick={() => setWompiActivo(!wompiActivo)}
-                className={`relative inline-flex h-7 w-14 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                  wompiActivo ? "bg-emerald-600" : "bg-slate-300"
-                }`}
+                className={`relative inline-flex h-7 w-14 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${wompiActivo ? "bg-emerald-600" : "bg-slate-300"
+                  }`}
               >
                 <span
-                  className={`pointer-events-none inline-block h-6 w-6 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
-                    wompiActivo ? "translate-x-7" : "translate-x-0"
-                  }`}
+                  className={`pointer-events-none inline-block h-6 w-6 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${wompiActivo ? "translate-x-7" : "translate-x-0"
+                    }`}
                 />
               </button>
             </div>
@@ -1094,11 +1085,10 @@ export default function TiendaAdmin() {
           <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-3">
             <button
               onClick={() => setFiltroEstadoPedido("")}
-              className={`p-4 rounded-2xl border text-left transition-all ${
-                filtroEstadoPedido === ""
+              className={`p-4 rounded-2xl border text-left transition-all ${filtroEstadoPedido === ""
                   ? "bg-slate-900 text-white border-slate-900 shadow-md"
                   : "bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
-              }`}
+                }`}
             >
               <span className="text-[10px] font-black uppercase tracking-wider block opacity-70">Todos</span>
               <span className="text-xl font-black">{pedidos.length}</span>
@@ -1106,11 +1096,10 @@ export default function TiendaAdmin() {
 
             <button
               onClick={() => setFiltroEstadoPedido("pendiente")}
-              className={`p-4 rounded-2xl border text-left transition-all ${
-                filtroEstadoPedido === "pendiente"
+              className={`p-4 rounded-2xl border text-left transition-all ${filtroEstadoPedido === "pendiente"
                   ? "bg-amber-500 text-white border-amber-500 shadow-md"
                   : "bg-white text-amber-700 border-amber-200 hover:bg-amber-50"
-              }`}
+                }`}
             >
               <span className="text-[10px] font-black uppercase tracking-wider block opacity-70">Pendientes</span>
               <span className="text-xl font-black">{contadoresPedidos.pendientes || 0}</span>
@@ -1118,11 +1107,10 @@ export default function TiendaAdmin() {
 
             <button
               onClick={() => setFiltroEstadoPedido("comprobante_enviado")}
-              className={`p-4 rounded-2xl border text-left transition-all ${
-                filtroEstadoPedido === "comprobante_enviado"
+              className={`p-4 rounded-2xl border text-left transition-all ${filtroEstadoPedido === "comprobante_enviado"
                   ? "bg-indigo-600 text-white border-indigo-600 shadow-md"
                   : "bg-white text-indigo-700 border-indigo-200 hover:bg-indigo-50"
-              }`}
+                }`}
             >
               <span className="text-[10px] font-black uppercase tracking-wider block opacity-70">Por Verificar</span>
               <span className="text-xl font-black">{contadoresPedidos.comprobante_enviado || 0}</span>
@@ -1130,11 +1118,10 @@ export default function TiendaAdmin() {
 
             <button
               onClick={() => setFiltroEstadoPedido("confirmado")}
-              className={`p-4 rounded-2xl border text-left transition-all ${
-                filtroEstadoPedido === "confirmado"
+              className={`p-4 rounded-2xl border text-left transition-all ${filtroEstadoPedido === "confirmado"
                   ? "bg-sky-600 text-white border-sky-600 shadow-md"
                   : "bg-white text-sky-700 border-sky-200 hover:bg-sky-50"
-              }`}
+                }`}
             >
               <span className="text-[10px] font-black uppercase tracking-wider block opacity-70">Confirmados</span>
               <span className="text-xl font-black">{contadoresPedidos.confirmados || 0}</span>
@@ -1142,11 +1129,10 @@ export default function TiendaAdmin() {
 
             <button
               onClick={() => setFiltroEstadoPedido("listo_recogida")}
-              className={`p-4 rounded-2xl border text-left transition-all ${
-                filtroEstadoPedido === "listo_recogida"
+              className={`p-4 rounded-2xl border text-left transition-all ${filtroEstadoPedido === "listo_recogida"
                   ? "bg-emerald-600 text-white border-emerald-600 shadow-md"
                   : "bg-white text-emerald-700 border-emerald-200 hover:bg-emerald-50"
-              }`}
+                }`}
             >
               <span className="text-[10px] font-black uppercase tracking-wider block opacity-70">Listos Entrega</span>
               <span className="text-xl font-black">{contadoresPedidos.listo_recogida || 0}</span>
@@ -1154,11 +1140,10 @@ export default function TiendaAdmin() {
 
             <button
               onClick={() => setFiltroEstadoPedido("entregado")}
-              className={`p-4 rounded-2xl border text-left transition-all ${
-                filtroEstadoPedido === "entregado"
+              className={`p-4 rounded-2xl border text-left transition-all ${filtroEstadoPedido === "entregado"
                   ? "bg-slate-700 text-white border-slate-700 shadow-md"
                   : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
-              }`}
+                }`}
             >
               <span className="text-[10px] font-black uppercase tracking-wider block opacity-70">Entregados</span>
               <span className="text-xl font-black">{contadoresPedidos.entregados || 0}</span>
@@ -1217,21 +1202,20 @@ export default function TiendaAdmin() {
                         <div className="flex items-center gap-2">
                           <span className="font-black text-slate-900 text-base">{ped.codigo_orden}</span>
                           <span
-                            className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${
-                              ped.estado === "pendiente"
+                            className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${ped.estado === "pendiente"
                                 ? "bg-amber-100 text-amber-800"
                                 : ped.estado === "comprobante_enviado"
-                                ? "bg-indigo-100 text-indigo-800 animate-pulse"
-                                : ped.estado === "confirmado"
-                                ? "bg-sky-100 text-sky-800"
-                                : ped.estado === "preparando"
-                                ? "bg-purple-100 text-purple-800"
-                                : ped.estado === "listo_recogida"
-                                ? "bg-emerald-100 text-emerald-800 ring-2 ring-emerald-500"
-                                : ped.estado === "entregado"
-                                ? "bg-slate-100 text-slate-700"
-                                : "bg-rose-100 text-rose-700"
-                            }`}
+                                  ? "bg-indigo-100 text-indigo-800 animate-pulse"
+                                  : ped.estado === "confirmado"
+                                    ? "bg-sky-100 text-sky-800"
+                                    : ped.estado === "preparando"
+                                      ? "bg-purple-100 text-purple-800"
+                                      : ped.estado === "listo_recogida"
+                                        ? "bg-emerald-100 text-emerald-800 ring-2 ring-emerald-500"
+                                        : ped.estado === "entregado"
+                                          ? "bg-slate-100 text-slate-700"
+                                          : "bg-rose-100 text-rose-700"
+                              }`}
                           >
                             ● {ped.estado.replace("_", " ")}
                           </span>

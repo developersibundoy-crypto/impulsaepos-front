@@ -5,7 +5,15 @@ import PricingPlans from '../components/PricingPlans';
 const Renovacion: React.FC = () => {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  // El empresaId ahora lo maneja PricingPlans a través del localStorage
+
+  const empresaIdParam = Number(searchParams.get('empresa_id'));
+  const empresaIdStored = Number(localStorage.getItem('adminEmpresaId'));
+  const empresaId =
+    Number.isInteger(empresaIdParam) && empresaIdParam > 0
+      ? empresaIdParam
+      : Number.isInteger(empresaIdStored) && empresaIdStored > 0
+        ? empresaIdStored
+        : null;
 
   return (
     <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6 lg:p-12 font-sans selection:bg-indigo-100">
@@ -29,7 +37,25 @@ const Renovacion: React.FC = () => {
         </div>
 
         <div className="relative z-10">
-          <PricingPlans isFullPage />
+          {empresaId ? (
+            <PricingPlans isFullPage empresaId={empresaId} />
+          ) : (
+            <div className="p-8 rounded-3xl bg-amber-50 border border-amber-200 text-center space-y-4">
+              <p className="text-lg font-black text-amber-900">
+                No se identificó la empresa a renovar
+              </p>
+              <p className="text-sm text-amber-800 max-w-xl mx-auto">
+                Para garantizar que el pago se aplique exclusivamente a tu empresa, vuelve al inicio de sesión e ingresa con tus credenciales para generar el enlace de renovación de tu cuenta.
+              </p>
+              <button
+                type="button"
+                onClick={() => navigate('/login')}
+                className="px-6 py-3 rounded-2xl bg-indigo-600 text-white font-black text-xs uppercase tracking-widest hover:bg-indigo-700 transition-all"
+              >
+                Ir al Inicio de Sesión
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="mt-12 flex flex-col lg:flex-row items-center justify-between gap-6 border-t border-slate-50 pt-8">

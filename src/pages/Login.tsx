@@ -315,7 +315,8 @@ const Login: React.FC = () => {
                       <p className="text-[9px] font-medium text-rose-500 uppercase tracking-widest text-center">Paga $70.000 para Activar 30 Días de Acceso</p>
                       <div className="scale-90 transform origin-center">
                         <WompiCheckout 
-                          reference={`SUB_LOGIN_${expiredData.empresa_id}_${Date.now()}`} 
+                          planCode="30"
+                          empresaId={expiredData.empresa_id}
                           amountInCents={7000000} 
                         />
                       </div>

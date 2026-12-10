@@ -11,6 +11,7 @@ import IngresoProductos from "./IngresoProductos";
 import Separados from "./Separados";
 import NotificationPanel from "../components/NotificationPanel";
 import { QuickCustomerModal } from "../components/QuickCustomerModal";
+import { QuickSaleProductModal } from "../components/QuickSaleProductModal";
 import { RuletaDescuentos } from "../components/RuletaDescuentos";
 import { usePuntos } from "../hooks/usePuntos";
 import { PuntosInfo } from "../types";
@@ -145,6 +146,7 @@ function Productos() {
   const [showIngresoModal, setShowIngresoModal] = useState(false);
   const [showSeparadosHistoryModal, setShowSeparadosHistoryModal] = useState(false);
   const [showRuleta, setShowRuleta] = useState(false);
+  const [showQuickSaleModal, setShowQuickSaleModal] = useState(false);
   const [editingPriceId, setEditingPriceId] = useState<number | null>(null);
   const [tempPrice, setTempPrice] = useState<string>("");
 
@@ -317,7 +319,7 @@ function Productos() {
   useEffect(() => {
     const handlePOSKeyDown = (e: KeyboardEvent) => {
       // If we are in the main POS view (no modals) and press Enter
-      if (!showCheckoutModal && !ventaExitosa && e.key === "Enter" && carrito.length > 0) {
+      if (!showCheckoutModal && !ventaExitosa && !showQuickSaleModal && e.key === "Enter" && carrito.length > 0) {
         // Check if focus is NOT in an input (except the main search bar or if it's empty)
         const target = e.target as HTMLElement;
         const isInput = target.tagName === "INPUT" || target.tagName === "TEXTAREA";
@@ -334,7 +336,7 @@ function Productos() {
 
     window.addEventListener("keydown", handlePOSKeyDown);
     return () => window.removeEventListener("keydown", handlePOSKeyDown);
-  }, [showCheckoutModal, ventaExitosa, carrito, cajeroId]);
+  }, [showCheckoutModal, ventaExitosa, showQuickSaleModal, carrito, cajeroId]);
 
 
 
@@ -902,6 +904,14 @@ function Productos() {
                 >
                   <span className="text-lg">🎡</span> RULETA
                 </button>
+                <div className="w-px h-6 bg-slate-100 mx-1"></div>
+                <button
+                  onClick={() => setShowQuickSaleModal(true)}
+                  className="h-10 px-4 bg-orange-500 text-white rounded-xl flex items-center justify-center gap-2 hover:bg-orange-600 transition-all font-medium text-[10px] uppercase tracking-widest shadow-lg shadow-orange-100"
+                  title="Registro Rápido y Venta Rápida (Producto fuera de inventario)"
+                >
+                  <span className="text-lg">⚡</span> VENTA RÁPIDA
+                </button>
               </div>
               <h2 className="text-xl lg:text-3xl text-slate-800 tracking-tight flex items-center gap-3 font-medium uppercase italic ml-2">
                 <span className="text-indigo-600">⚡</span> Terminal POS
@@ -948,6 +958,27 @@ function Productos() {
             <div className="flex flex-col items-center justify-center h-full gap-4">
               <div className="w-10 h-10 border-4 border-indigo-100 border-t-indigo-600 rounded-full animate-spin"></div>
               <p className="text-slate-400 font-medium uppercase tracking-widest text-[10px]">Actualizando Almacén...</p>
+            </div>
+          ) : productos.length === 0 ? (
+            <div className="flex flex-col items-center justify-center h-full py-16 text-center gap-4">
+              <div className="w-16 h-16 rounded-3xl bg-orange-50 border border-orange-100 flex items-center justify-center text-3xl">
+                📦
+              </div>
+              <div className="space-y-1 max-w-sm">
+                <p className="text-sm font-bold text-slate-800 uppercase">
+                  {search.trim() ? `No se encontró "${search.trim()}" en inventario` : "No hay productos para mostrar"}
+                </p>
+                <p className="text-xs text-slate-400">
+                  Puedes registrarlo al instante para facturarlo de inmediato y que quede en reportes y Kardex.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowQuickSaleModal(true)}
+                className="px-6 py-3.5 bg-orange-500 hover:bg-orange-600 text-white rounded-2xl text-xs font-bold uppercase tracking-widest shadow-lg shadow-orange-100 transition-all active:scale-95 flex items-center gap-2"
+              >
+                <span>⚡</span> Registro y Venta Rápida
+              </button>
             </div>
           ) : (
             <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-3">
@@ -1936,6 +1967,36 @@ function Productos() {
 
       {/* Modal Ruleta de Descuentos */}
       <RuletaDescuentos isOpen={showRuleta} onClose={() => setShowRuleta(false)} />
+
+      {/* Modal Registro Rápido y Venta Rápida */}
+      <QuickSaleProductModal
+        isOpen={showQuickSaleModal}
+        onClose={() => setShowQuickSaleModal(false)}
+        initialSearch={search}
+        onProductCreated={(nuevoProducto, qty) => {
+          setProductos((prev) => {
+            const yaExiste = prev.some((p) => p.id === nuevoProducto.id);
+            return yaExiste ? prev : [nuevoProducto, ...prev];
+          });
+          setCarrito([
+            ...carrito,
+            {
+              ...nuevoProducto,
+              id: nuevoProducto.id,
+              qty: qty || 1,
+              descuento: 0,
+            },
+          ]);
+          setSearch("");
+          fetchInventory(1, "");
+          setTimeout(() => searchInputRef.current?.focus(), 100);
+        }}
+        onSelectExistingProduct={(prodExistente) => {
+          agregarAlCarrito(prodExistente);
+          setSearch("");
+          setTimeout(() => searchInputRef.current?.focus(), 100);
+        }}
+      />
     </div>
   );
 }

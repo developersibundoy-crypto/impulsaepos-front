@@ -526,6 +526,88 @@ function ModalExportarFacturas({ onClose }: { onClose: () => void }) {
     );
 }
 
+// ─── Helper puro: Matriz horizontal dinámica de Separados y sus Abonos (Abono 1..N) ─
+const formatearFechaCortaCO = (fechaVal: any): string => {
+    if (!fechaVal) return "";
+    try {
+        const d = new Date(fechaVal);
+        if (isNaN(d.getTime())) return String(fechaVal).slice(0, 10);
+        return d.toLocaleDateString("es-CO", { timeZone: "America/Bogota" });
+    } catch {
+        return String(fechaVal).slice(0, 10);
+    }
+};
+
+const obtenerPrecioUnitarioSeparadoExcel = (it: any): number => {
+    if (it?.precio_unitario !== undefined && it?.precio_unitario !== null && !isNaN(Number(it.precio_unitario))) {
+        return Number(it.precio_unitario);
+    }
+    const base = Number(it?.precio_venta ?? it?.precio_final ?? it?.valor_venta ?? 0);
+    const desc = Number(it?.descuento ?? 0);
+    return desc > 0 ? Math.round(base * (1 - desc / 100)) : base;
+};
+
+const construirFilasControlHorizontalSeparados = (
+    baseSeparados: any[],
+    todosLosAbonos: any[]
+): { filas: any[]; maxAbonos: number } => {
+    const abonosPorSeparado = new Map<number, any[]>();
+    for (const a of todosLosAbonos || []) {
+        const sepId = Number(a.separado_id);
+        if (!abonosPorSeparado.has(sepId)) abonosPorSeparado.set(sepId, []);
+        abonosPorSeparado.get(sepId)!.push(a);
+    }
+
+    // Ordenar los abonos de cada separado cronológicamente (del 1° al último)
+    abonosPorSeparado.forEach((lista) => {
+        lista.sort((a: any, b: any) => {
+            const ta = new Date(a.fecha_pago || a.fecha_abono || 0).getTime();
+            const tb = new Date(b.fecha_pago || b.fecha_abono || 0).getTime();
+            if (ta !== tb) return ta - tb;
+            return (Number(a.id) || 0) - (Number(b.id) || 0);
+        });
+    });
+
+    const maxAbonos = (baseSeparados || []).reduce((max, s) => {
+        const count = (abonosPorSeparado.get(Number(s.id)) || []).length;
+        return count > max ? count : max;
+    }, 1);
+
+    const filas = (baseSeparados || []).map((s: any) => {
+        const abonosSep = abonosPorSeparado.get(Number(s.id)) || [];
+        const totalSep = Number(s.total ?? 0);
+        const esAnulado = String(s.estado || "").toLowerCase() === "anulado";
+        const saldoPend = esAnulado ? 0 : Number(s.saldo_pendiente ?? 0);
+        const totalAbonado = abonosSep.length > 0
+            ? Math.round(abonosSep.reduce((acc, a) => acc + (Number(a.monto) || 0), 0) * 100) / 100
+            : (esAnulado ? 0 : Math.max(0, totalSep - saldoPend));
+
+        const fila: Record<string, any> = {
+            "FECHA": formatearFechaCortaCO(s.fecha_creacion),
+            "NO. SEPARADO": `#${s.id}`,
+            "CLIENTE": s.cliente_nombre || "Cliente General",
+            "VALOR TOTAL": totalSep,
+        };
+
+        for (let idx = 0; idx < maxAbonos; idx++) {
+            const num = idx + 1;
+            const abono = abonosSep[idx];
+            fila[`ABONO ${num}`] = abono ? Number(abono.monto ?? 0) : "";
+            fila[`FECHA ABONO ${num}`] = abono ? formatearFechaCortaCO(abono.fecha_pago || abono.fecha_abono) : "";
+        }
+
+        fila["TOTAL ABONADO"] = totalAbonado;
+        fila["SALDO PENDIENTE"] = saldoPend;
+        fila["ESTADO"] = s.estado || "Pendiente";
+        fila["DOCUMENTO"] = s.cliente_documento || "";
+        fila["CAJERO"] = s.cajero_nombre || "Principal";
+
+        return fila;
+    });
+
+    return { filas, maxAbonos };
+};
+
 // ─── Modal: Exportar Separados y Abonos a Excel ──────────────────────────────
 function ModalExportarSeparados({
     onClose,
@@ -636,6 +718,7 @@ function ModalExportarSeparados({
 
         try {
             const queryParams = new URLSearchParams();
+            const tieneFiltroFecha = Boolean(fechaDesde || fechaHasta);
             if (fechaDesde && fechaHasta && fechaDesde === fechaHasta) {
                 queryParams.append("fecha", fechaDesde);
             } else {
@@ -643,13 +726,15 @@ function ModalExportarSeparados({
                 if (fechaHasta) queryParams.append("fecha_fin", fechaHasta);
             }
 
-            const [sepRes, abonosRes] = await Promise.all([
+            const [sepRes, abonosRes, todosAbonosRes] = await Promise.all([
                 API.get("/separados"),
-                API.get(`/separados/historial-abonos?${queryParams.toString()}`)
+                API.get(`/separados/historial-abonos?${queryParams.toString()}`),
+                tieneFiltroFecha ? API.get("/separados/historial-abonos") : Promise.resolve(null)
             ]);
 
             const todosSeparados: any[] = Array.isArray(sepRes.data) ? sepRes.data : (sepRes.data?.data ?? []);
             const abonosFiltrados: any[] = abonosRes.data?.abonos ?? [];
+            const todosLosAbonos: any[] = todosAbonosRes ? (todosAbonosRes.data?.abonos ?? []) : abonosFiltrados;
 
             const separadosRango = todosSeparados.filter((s: any) => {
                 const fStr = obtenerFechaLocal(s.fecha_creacion);
@@ -669,13 +754,17 @@ function ModalExportarSeparados({
                 return;
             }
 
-            // Construir hojas de Separados + Productos y Resumen
+            // Construir hojas de Control Horizontal (Abono 1..N), Separados + Productos y Detalle Abonos
             const filasConProductos: any[] = [];
-            const filasResumenSeparados: any[] = [];
 
             const baseSeparados = modoExportacion === 'separados'
                 ? separadosRango
                 : todosSeparados.filter(s => abonosFiltrados.some(a => Number(a.separado_id) === Number(s.id)));
+
+            const { filas: filasControlHorizontal } = construirFilasControlHorizontalSeparados(
+                baseSeparados,
+                todosLosAbonos
+            );
 
             baseSeparados.forEach((s: any) => {
                 const items = parsearDetalles(s.detalles_json);
@@ -689,21 +778,6 @@ function ModalExportarSeparados({
                 const esAnulado = String(s.estado).toLowerCase() === "anulado";
                 const saldoPend = esAnulado ? 0 : Number(s.saldo_pendiente ?? 0);
                 const totalAbonado = esAnulado ? 0 : Math.max(0, totalSep - saldoPend);
-                const totalUnidades = items.reduce((acc, it) => acc + (Number(it.qty ?? it.cantidad) || 0), 0);
-
-                filasResumenSeparados.push({
-                    "ID Separado": `#${s.id}`,
-                    "Fecha Creación": fechaCreacionFmt,
-                    "Cliente": cliente,
-                    "Documento Cliente": documento,
-                    "Cajero": cajero,
-                    "Estado": s.estado || "Pendiente",
-                    "Items Distintos": items.length,
-                    "Total Unidades": totalUnidades,
-                    "Total Separado ($)": totalSep,
-                    "Total Abonado ($)": totalAbonado,
-                    "Saldo Pendiente ($)": saldoPend
-                });
 
                 if (items.length === 0) {
                     filasConProductos.push({
@@ -725,7 +799,7 @@ function ModalExportarSeparados({
                 } else {
                     items.forEach((it: any) => {
                         const cant = Number(it.qty ?? it.cantidad) || 0;
-                        const precioUnd = Number(it.precio_venta ?? it.precio_unitario ?? it.valor_venta ?? 0);
+                        const precioUnd = obtenerPrecioUnitarioSeparadoExcel(it);
                         filasConProductos.push({
                             "ID Separado": `#${s.id}`,
                             "Fecha Creación": fechaCreacionFmt,
@@ -746,7 +820,7 @@ function ModalExportarSeparados({
                 }
             });
 
-            // Hoja de Historial de Abonos
+            // Hoja de Historial de Abonos (movimiento por fila)
             const filasAbonos = abonosFiltrados.map((a: any) => {
                 const esDev = Number(a.monto) < 0 || String(a.metodo_pago).toLowerCase().includes("devolución");
                 const esAnulado = String(a.separado_estado).toLowerCase() === "anulado";
@@ -771,34 +845,34 @@ function ModalExportarSeparados({
 
             const wb = XLSX.utils.book_new();
 
+            // Hoja 1 (Principal): Matriz horizontal FECHA | NO. SEPARADO | CLIENTE | VALOR TOTAL | ABONO 1 | FECHA ABONO 1 | ... | ABONO N | FECHA ABONO N
+            if (filasControlHorizontal.length > 0) {
+                const wsControl = XLSX.utils.json_to_sheet(filasControlHorizontal);
+                ajustarColumnas(wsControl, filasControlHorizontal);
+                XLSX.utils.book_append_sheet(wb, wsControl, "Control Abonos Separados");
+            }
+
             if (modoExportacion === 'separados') {
-                const wsProd = XLSX.utils.json_to_sheet(filasConProductos);
-                ajustarColumnas(wsProd, filasConProductos);
-                XLSX.utils.book_append_sheet(wb, wsProd, "Separados y Productos");
-
-                const wsRes = XLSX.utils.json_to_sheet(filasResumenSeparados);
-                ajustarColumnas(wsRes, filasResumenSeparados);
-                XLSX.utils.book_append_sheet(wb, wsRes, "Resumen Separados");
-
-                if (filasAbonos.length > 0) {
-                    const wsAb = XLSX.utils.json_to_sheet(filasAbonos);
-                    ajustarColumnas(wsAb, filasAbonos);
-                    XLSX.utils.book_append_sheet(wb, wsAb, "Historial Abonos");
-                }
-            } else {
-                const wsAb = XLSX.utils.json_to_sheet(filasAbonos);
-                ajustarColumnas(wsAb, filasAbonos);
-                XLSX.utils.book_append_sheet(wb, wsAb, "Historial Abonos");
-
                 if (filasConProductos.length > 0) {
                     const wsProd = XLSX.utils.json_to_sheet(filasConProductos);
                     ajustarColumnas(wsProd, filasConProductos);
                     XLSX.utils.book_append_sheet(wb, wsProd, "Separados y Productos");
                 }
-                if (filasResumenSeparados.length > 0) {
-                    const wsRes = XLSX.utils.json_to_sheet(filasResumenSeparados);
-                    ajustarColumnas(wsRes, filasResumenSeparados);
-                    XLSX.utils.book_append_sheet(wb, wsRes, "Resumen Separados");
+                if (filasAbonos.length > 0) {
+                    const wsAb = XLSX.utils.json_to_sheet(filasAbonos);
+                    ajustarColumnas(wsAb, filasAbonos);
+                    XLSX.utils.book_append_sheet(wb, wsAb, "Detalle Abonos");
+                }
+            } else {
+                if (filasAbonos.length > 0) {
+                    const wsAb = XLSX.utils.json_to_sheet(filasAbonos);
+                    ajustarColumnas(wsAb, filasAbonos);
+                    XLSX.utils.book_append_sheet(wb, wsAb, "Detalle Abonos");
+                }
+                if (filasConProductos.length > 0) {
+                    const wsProd = XLSX.utils.json_to_sheet(filasConProductos);
+                    ajustarColumnas(wsProd, filasConProductos);
+                    XLSX.utils.book_append_sheet(wb, wsProd, "Separados y Productos");
                 }
             }
 
@@ -817,8 +891,8 @@ function ModalExportarSeparados({
     };
 
     const columnasMostrar = modoExportacion === 'separados'
-        ? ["ID Separado", "Fecha Creación", "Cliente", "Documento", "Cajero", "Estado", "Referencia", "Producto", "Cantidad", "Precio Unit.", "Subtotal", "Total Separado", "Total Abonado", "Saldo Pendiente"]
-        : ["ID Abono", "Separado #", "Fecha / Hora", "Cliente", "Documento", "Teléfono", "Cajero", "Método Pago", "Monto", "Total Separado", "Saldo Pendiente", "Estado"];
+        ? ["FECHA", "NO. SEPARADO", "CLIENTE", "VALOR TOTAL", "ABONO 1", "FECHA ABONO 1", "ABONO 2", "FECHA ABONO 2", "... ABONO N / FECHA N", "TOTAL ABONADO", "SALDO PENDIENTE", "ESTADO", "+ Hoja Productos"]
+        : ["FECHA", "NO. SEPARADO", "CLIENTE", "VALOR TOTAL", "ABONO 1", "FECHA ABONO 1", "ABONO 2", "FECHA ABONO 2", "... ABONO N / FECHA N", "TOTAL ABONADO", "SALDO PENDIENTE", "ESTADO", "+ Detalle Abonos"];
 
     return (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm animate-in fade-in duration-200">

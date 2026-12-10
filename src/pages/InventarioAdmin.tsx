@@ -397,12 +397,22 @@ function InventarioAdmin() {
               </div>
               <div className="space-y-2">
                 <label className="text-[10px] text-slate-400 uppercase tracking-widest ml-1">Categoría</label>
-                <input 
-                  type="text" 
-                  value={editingProduct.categoria} 
-                  onChange={e => setEditingProduct({...editingProduct, categoria: e.target.value})}
-                  className="w-full px-5 py-4 bg-slate-50 border border-slate-200 rounded-2xl focus:bg-white outline-none focus:ring-4 focus:ring-indigo-50 transition-all uppercase"
-                />
+                <div className="relative">
+                  <select
+                    value={editingProduct.categoria || ""}
+                    onChange={e => setEditingProduct({ ...editingProduct, categoria: e.target.value })}
+                    className="w-full px-5 pr-10 py-4 bg-slate-50 border border-slate-200 rounded-2xl focus:bg-white outline-none focus:ring-4 focus:ring-indigo-50 transition-all uppercase appearance-none cursor-pointer"
+                  >
+                    <option value="">SIN CATEGORÍA</option>
+                    {editingProduct.categoria && !categorias.includes(editingProduct.categoria) && (
+                      <option value={editingProduct.categoria}>{editingProduct.categoria}</option>
+                    )}
+                    {categorias.map(cat => (
+                      <option key={cat} value={cat}>{cat}</option>
+                    ))}
+                  </select>
+                  <span className="absolute right-4 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none text-xs">▼</span>
+                </div>
               </div>
 
               {!editingProduct.es_servicio && (

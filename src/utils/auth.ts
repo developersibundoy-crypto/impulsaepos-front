@@ -1,5 +1,6 @@
 export const PLAN_FEATURES = {
   FACTURACION_ELECTRONICA: "facturacion_electronica",
+  TIENDA_EN_LINEA: "tienda_en_linea",
   ANALITICA_AVANZADA: "analitica_avanzada"
 };
 
@@ -8,7 +9,7 @@ export const hasAccess = (module: string): boolean => {
   if (module.includes("|")) return module.split("|").some((m) => hasAccess(m.trim()));
   const role = localStorage.getItem("adminRole");
   const permisos = localStorage.getItem("adminPermisos");
-  
+
   if (!permisos || permisos === "" || permisos === "null") {
     if (role === "admin" || role === "superadmin" || role === "dueño") {
       return true;
@@ -16,7 +17,7 @@ export const hasAccess = (module: string): boolean => {
   }
 
   if (permisos === "all") return true;
-  
+
   try {
     const list = JSON.parse(permisos || "[]");
     return list.includes(module);
@@ -40,10 +41,21 @@ export const hasPlanFeature = (feature: string): boolean => {
     basic: [],
     standard: [],
     pro_facturacion: [PLAN_FEATURES.FACTURACION_ELECTRONICA],
-    // Planes heredados (por compatibilidad con IDs de días)
+    tienda_online: [PLAN_FEATURES.TIENDA_EN_LINEA],
+    tienda_facturacion: [PLAN_FEATURES.TIENDA_EN_LINEA, PLAN_FEATURES.FACTURACION_ELECTRONICA],
+    // Planes por ID de periodo y modalidad
     "30": [],
     "180": [],
-    "365": []
+    "365": [],
+    "30_FE": [PLAN_FEATURES.FACTURACION_ELECTRONICA],
+    "180_FE": [PLAN_FEATURES.FACTURACION_ELECTRONICA],
+    "365_FE": [PLAN_FEATURES.FACTURACION_ELECTRONICA],
+    "30_TIENDA": [PLAN_FEATURES.TIENDA_EN_LINEA],
+    "180_TIENDA": [PLAN_FEATURES.TIENDA_EN_LINEA],
+    "365_TIENDA": [PLAN_FEATURES.TIENDA_EN_LINEA],
+    "30_TIENDA_FE": [PLAN_FEATURES.TIENDA_EN_LINEA, PLAN_FEATURES.FACTURACION_ELECTRONICA],
+    "180_TIENDA_FE": [PLAN_FEATURES.TIENDA_EN_LINEA, PLAN_FEATURES.FACTURACION_ELECTRONICA],
+    "365_TIENDA_FE": [PLAN_FEATURES.TIENDA_EN_LINEA, PLAN_FEATURES.FACTURACION_ELECTRONICA]
   };
 
   const allowedFeatures = planMapping[plan] || [];
