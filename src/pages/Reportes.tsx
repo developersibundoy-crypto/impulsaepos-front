@@ -283,9 +283,9 @@ const calcularConsolidadoGeneral = ({
 
   const totalDigitalBancos = redondear2(
     metodos.transferencia.total +
-      metodos.tarjeta.total +
-      metodos.addi.total +
-      metodos.sistecredito.total
+    metodos.tarjeta.total +
+    metodos.addi.total +
+    metodos.sistecredito.total
   );
 
   const totalEnCajaFisica = redondear2(
@@ -587,18 +587,37 @@ function Reportes() {
   }, [filtroCajero, filtroCategoria, filtroTipo, filtroTipoFactura, startDate, endDate]);
 
   useEffect(() => {
+    let cancelado = false;
+    const formatoValido = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v);
+
+    if (!formatoValido(startDate) || !formatoValido(endDate) || startDate > endDate) {
+      setAbonosData(null);
+      setLoadingAbonos(false);
+      return;
+    }
+
     setLoadingAbonos(true);
     const params = new URLSearchParams();
     if (filtroCajero) params.append("cajeroId", filtroCajero);
-    if (startDate) params.append("startDate", startDate);
-    if (endDate) params.append("endDate", endDate);
+    params.append("startDate", startDate);
+    params.append("endDate", endDate);
 
     API.get(`/reportes/abonos-separados?${params.toString()}`)
       .then(res => {
-        setAbonosData(res.data);
+        if (!cancelado) {
+          setAbonosData(res.data);
+        }
       })
-      .catch(console.error)
-      .finally(() => setLoadingAbonos(false));
+      .catch(err => {
+        if (!cancelado) console.error(err);
+      })
+      .finally(() => {
+        if (!cancelado) setLoadingAbonos(false);
+      });
+
+    return () => {
+      cancelado = true;
+    };
   }, [filtroCajero, startDate, endDate]);
 
   // ─── Estados de Consolidación de Caja, Métodos de Pago y Movimientos ──────
@@ -704,10 +723,54 @@ function Reportes() {
     return found?.nombre || "";
   }, [filtroCajero, cajeros]);
 
+  const abonosFiltradosPeriodo = useMemo(() => {
+    const lista = Array.isArray(abonosData?.detalleAbonos) ? abonosData.detalleAbonos : [];
+    return lista.filter((a: any) => {
+      const fYmd = obtenerFechaLocalYMD(a?.fecha_pago);
+      if (startDate && fYmd && fYmd < startDate) return false;
+      if (endDate && fYmd && fYmd > endDate) return false;
+      return true;
+    });
+  }, [abonosData, startDate, endDate]);
+
+  const resumenAbonosPeriodo = useMemo(() => {
+    const porCajeroMap = new Map<string, { nombre: string; cantidad_abonos: number; dinero_recaudado: number }>();
+    let totalAbonos = 0;
+
+    for (const a of abonosFiltradosPeriodo) {
+      const monto = Number(a?.monto) || 0;
+      totalAbonos += monto;
+      const nombreCajero = String(a?.cajero || "General");
+      const prev = porCajeroMap.get(nombreCajero);
+      if (prev) {
+        prev.cantidad_abonos += 1;
+        prev.dinero_recaudado = redondear2(prev.dinero_recaudado + monto);
+      } else {
+        porCajeroMap.set(nombreCajero, {
+          nombre: nombreCajero,
+          cantidad_abonos: 1,
+          dinero_recaudado: redondear2(monto),
+        });
+      }
+    }
+
+    const abonosPorCajero = Array.from(porCajeroMap.values()).sort(
+      (x, y) => y.dinero_recaudado - x.dinero_recaudado
+    );
+
+    return {
+      total_abonos: redondear2(totalAbonos),
+      cantidad_abonos: abonosFiltradosPeriodo.length,
+      abonosPorCajero,
+      detalleAbonos: abonosFiltradosPeriodo,
+      abonosPorCategoria: abonosFiltradosPeriodo.length > 0 ? (abonosData?.abonosPorCategoria || []) : [],
+    };
+  }, [abonosFiltradosPeriodo, abonosData]);
+
   const consolidado = useMemo(() => {
     return calcularConsolidadoGeneral({
       facturas: facturasPeriodo,
-      abonos: abonosData?.detalleAbonos || [],
+      abonos: abonosFiltradosPeriodo,
       sesionesCaja: sesionesCajaPeriodo,
       movimientosCaja: movimientosCajaPeriodo,
       cajeroNombreFiltro: cajeroNombreSeleccionado,
@@ -716,7 +779,7 @@ function Reportes() {
     });
   }, [
     facturasPeriodo,
-    abonosData,
+    abonosFiltradosPeriodo,
     sesionesCajaPeriodo,
     movimientosCajaPeriodo,
     cajeroNombreSeleccionado,
@@ -760,7 +823,7 @@ function Reportes() {
 
       // 2. Consultar separados para obtener el detalle de productos, total, saldo y estado de cada abono
       const separadosMap = new Map<number, any>();
-      const listaAbonos = abonosData?.detalleAbonos || [];
+      const listaAbonos = abonosFiltradosPeriodo;
       if (listaAbonos.length > 0) {
         try {
           const resSep = await API.get("/separados");
@@ -1352,10 +1415,10 @@ function Reportes() {
                       {loadingConsolidado && !tieneFiltroProductoActivo
                         ? "Calculando..."
                         : formatCOP(
-                            tieneFiltroProductoActivo
-                              ? redondear2((Number(data.general.total_ingresos) || 0) - (Number(data.general.total_iva) || 0))
-                              : consolidado.ventasNetasSinIva
-                          )}
+                          tieneFiltroProductoActivo
+                            ? redondear2((Number(data.general.total_ingresos) || 0) - (Number(data.general.total_iva) || 0))
+                            : consolidado.ventasNetasSinIva
+                        )}
                     </div>
                     <div className="mt-4 flex flex-wrap items-center gap-2">
                       <span className="px-2.5 py-1 bg-slate-900 text-white rounded-lg text-[9px] uppercase tracking-wider">
@@ -2017,7 +2080,7 @@ function Reportes() {
                   <div className="bg-white p-8 rounded-[40px] border border-slate-200 shadow-sm hover:shadow-xl transition-all duration-500 group relative overflow-hidden">
                     <div className="relative z-10">
                       <span className="text-[10px] uppercase tracking-[0.3em] text-purple-500 mb-2 block">Total Abonos Recaudados</span>
-                      <div className="text-4xl text-purple-600 tracking-tighter truncate">{formatCOP(abonosData.total_abonos || 0)}</div>
+                      <div className="text-4xl text-purple-600 tracking-tighter truncate">{formatCOP(resumenAbonosPeriodo.total_abonos || 0)}</div>
                     </div>
                     <div className="absolute -right-4 -bottom-4 text-8xl opacity-[0.03] group-hover:opacity-[0.08] transition-opacity duration-700 select-none">💳</div>
                   </div>
@@ -2025,7 +2088,7 @@ function Reportes() {
                   <div className="bg-white p-8 rounded-[40px] border border-slate-200 shadow-sm hover:shadow-xl transition-all duration-500 group relative overflow-hidden">
                     <div className="relative z-10">
                       <span className="text-[10px] uppercase tracking-[0.3em] text-slate-400 mb-2 block">Cantidad de Abonos</span>
-                      <div className="text-4xl text-slate-900 tracking-tighter truncate">{abonosData.cantidad_abonos || 0}</div>
+                      <div className="text-4xl text-slate-900 tracking-tighter truncate">{resumenAbonosPeriodo.cantidad_abonos || 0}</div>
                     </div>
                     <div className="absolute -right-4 -bottom-4 text-8xl opacity-[0.03] group-hover:opacity-[0.08] transition-opacity duration-700 select-none">📦</div>
                   </div>
@@ -2052,8 +2115,8 @@ function Reportes() {
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-50">
-                          {abonosData.abonosPorCajero && abonosData.abonosPorCajero.length > 0 ? (
-                            abonosData.abonosPorCajero.map((c: any, i: number) => (
+                          {resumenAbonosPeriodo.abonosPorCajero && resumenAbonosPeriodo.abonosPorCajero.length > 0 ? (
+                            resumenAbonosPeriodo.abonosPorCajero.map((c: any, i: number) => (
                               <tr key={i} className="group hover:bg-slate-50/80 transition-all duration-300">
                                 <td className="py-4 pl-4">
                                   <div className="flex items-center gap-4">
@@ -2097,8 +2160,8 @@ function Reportes() {
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-50">
-                          {abonosData.abonosPorCategoria && abonosData.abonosPorCategoria.length > 0 ? (
-                            abonosData.abonosPorCategoria.map((c: any, i: number) => (
+                          {resumenAbonosPeriodo.abonosPorCategoria && resumenAbonosPeriodo.abonosPorCategoria.length > 0 ? (
+                            resumenAbonosPeriodo.abonosPorCategoria.map((c: any, i: number) => (
                               <tr key={i} className="group hover:bg-slate-50/80 transition-all duration-300">
                                 <td className="py-4 pl-4">
                                   <span className="text-base text-slate-900 uppercase tracking-tight font-normal">{c.categoria}</span>
@@ -2137,11 +2200,13 @@ function Reportes() {
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-50">
-                          {abonosData.detalleAbonos && abonosData.detalleAbonos.length > 0 ? (
-                            abonosData.detalleAbonos.map((a: any, i: number) => (
-                              <tr key={i} className="hover:bg-slate-50/50 transition-colors">
+                          {resumenAbonosPeriodo.detalleAbonos && resumenAbonosPeriodo.detalleAbonos.length > 0 ? (
+                            resumenAbonosPeriodo.detalleAbonos.map((a: any, i: number) => (
+                              <tr key={a.id ?? i} className="hover:bg-slate-50/50 transition-colors">
                                 <td className="py-4 pl-4">
-                                  <span className="text-xs text-slate-700">{new Date(a.fecha_pago).toLocaleDateString()}</span>
+                                  <span className="text-xs text-slate-700">
+                                    {a.fecha_pago ? obtenerFechaLocalYMD(a.fecha_pago).split("-").reverse().join("/") : "—"}
+                                  </span>
                                 </td>
                                 <td className="py-4">
                                   <span className="text-xs text-slate-900 font-medium">SEP-{a.separado_id}</span>

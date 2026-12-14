@@ -5,6 +5,7 @@ import { formatCOP } from '../utils/format';
 import { useReactToPrint } from 'react-to-print';
 import PrintReceipt from './PrintReceipt';
 import API from '../api/api';
+import ConteoEfectivoModal, { CantidadesConteo } from './ConteoEfectivoModal';
 
 
 export const AperturaCajaModal: React.FC = () => {
@@ -99,6 +100,8 @@ export const AperturaCajaModal: React.FC = () => {
 export const CierreCajaModal: React.FC<{ isOpen: boolean; onClose: () => void; onConfirm: () => void }> = ({ isOpen, onClose, onConfirm }) => {
   const { sesion, cerrarCaja, limpiarSesion, verificarEstado } = useCaja();
   const [reportado, setReportado] = useState('');
+  const [showConteoModal, setShowConteoModal] = useState(false);
+  const [cantidadesConteo, setCantidadesConteo] = useState<CantidadesConteo>({});
   const [loading, setLoading] = useState(false);
   const [empresa, setEmpresa] = useState<any>(null);
 
@@ -126,6 +129,8 @@ export const CierreCajaModal: React.FC<{ isOpen: boolean; onClose: () => void; o
     if (isOpen) {
       // Reset state on open
       setReportado('');
+      setShowConteoModal(false);
+      setCantidadesConteo({});
       // Center on screen
       setPosition(null); // null = use CSS centering
       // Sincronizar datos automáticamente al abrir
@@ -449,7 +454,16 @@ DIFERENCIA: ${formatCOP(diferencia)}`;
 
                 <div className="space-y-4">
                   <div className="text-center">
-                    <label className="text-xs font-black text-slate-500 uppercase tracking-[0.3em] mb-4 block italic">Conteo de Efectivo Físico</label>
+                    <div className="flex flex-wrap items-center justify-center gap-2 mb-3">
+                      <label className="text-xs font-black text-slate-500 uppercase tracking-[0.3em] italic">Conteo de Efectivo Físico</label>
+                      <button
+                        type="button"
+                        onClick={() => setShowConteoModal(true)}
+                        className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-600 text-indigo-700 hover:text-white border border-indigo-200 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all shadow-sm flex items-center gap-1.5"
+                      >
+                        <span>🧮</span> Contar Billetes y Monedas
+                      </button>
+                    </div>
                     <div className="relative group">
                       <div className="absolute inset-0 bg-indigo-600/5 rounded-[32px] blur-xl group-focus-within:bg-indigo-600/10 transition-all" />
                       <div className="relative">
@@ -535,6 +549,19 @@ DIFERENCIA: ${formatCOP(diferencia)}`;
             </div>
           </div>
         </div>
+
+        {/* Modal Contador de Billetes y Monedas (COP) */}
+        <ConteoEfectivoModal
+          isOpen={showConteoModal}
+          onClose={() => setShowConteoModal(false)}
+          valorEsperado={esperado}
+          cantidadesIniciales={cantidadesConteo}
+          onAplicar={(total, cantidades) => {
+            setCantidadesConteo(cantidades);
+            setReportado(String(total));
+            setShowConteoModal(false);
+          }}
+        />
 
         {/* Componente de Impresión Oculto */}
         <div style={{ display: 'none' }}>
