@@ -20,6 +20,7 @@ function Kardex() {
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [totalRecords, setTotalRecords] = useState(0);
+  const [exportingKardex, setExportingKardex] = useState(false);
 
   // ─── Estados: Módulo Aparte de Consulta por Producto (Ref / Nombre) ────────
   const [consultaQuery, setConsultaQuery] = useState("");
@@ -272,6 +273,160 @@ function Kardex() {
     setSelectedProduct(prod);
   };
 
+  const handleDescargarKardex = async () => {
+    if (exportingKardex) return;
+    setExportingKardex(true);
+    try {
+      const filtroTexto = (searchTerm || debouncedSearch || "").trim();
+      const baseParams: any = { limit: 500 };
+      if (startDate) baseParams.startDate = startDate;
+      if (endDate) baseParams.endDate = endDate;
+      if (tipo) baseParams.tipo = tipo;
+      if (selectedProduct?.id) baseParams.productoId = selectedProduct.id;
+      if (filtroTexto) baseParams.search = filtroTexto;
+
+      let todosRegistros: any[] = [];
+      let paginaActual = 1;
+      let ultimaPagina = 1;
+
+      do {
+        const res = await API.get("/kardex", {
+          params: { ...baseParams, page: paginaActual },
+        });
+        const lote = Array.isArray(res.data?.data) ? res.data.data : [];
+        ultimaPagina = Number(res.data?.last_page) || 1;
+        todosRegistros = [...todosRegistros, ...lote];
+        paginaActual += 1;
+      } while (paginaActual <= ultimaPagina && paginaActual <= 200);
+
+      if (todosRegistros.length === 0) {
+        alert("No hay movimientos de Kardex para descargar con los filtros seleccionados.");
+        return;
+      }
+
+      let totalEntradas = 0;
+      let totalSalidas = 0;
+      let totalOtros = 0;
+
+      const filasMovimientos = todosRegistros.map((k: any) => {
+        const tipoMov = String(k.tipo_movimiento || "").toUpperCase();
+        const cantAntes = Number(k.cantidad_antes) || 0;
+        const cantMod = Number(k.cantidad_modificada) || 0;
+        const cantDespues = Number(k.cantidad_despues) || 0;
+
+        let impacto = cantMod;
+        if (tipoMov === "SALIDA" || tipoMov === "ELIMINACIÓN") {
+          impacto = -Math.abs(cantMod);
+          totalSalidas += Math.abs(cantMod);
+        } else if (tipoMov === "AJUSTE") {
+          impacto = cantDespues - cantAntes;
+          totalOtros += 1;
+        } else if (tipoMov.startsWith("ENTRADA") || tipoMov === "SERVICIO") {
+          impacto = Math.abs(cantMod);
+          totalEntradas += Math.abs(cantMod);
+        } else {
+          totalOtros += 1;
+        }
+
+        const fechaTexto = k.fecha ? formatDateTime(k.fecha) : "";
+
+        return [
+          fechaTexto,
+          k.codigo_barras || "N/A",
+          String(k.producto_nombre || "").toUpperCase(),
+          tipoMov,
+          cantAntes,
+          impacto,
+          cantDespues,
+          k.motivo || "Operación Manual",
+          k.referencia || "",
+          k.usuario_nombre || "SISTEMA",
+        ];
+      });
+
+      const fechaGeneracion = new Date().toLocaleString("es-CO", { timeZone: "America/Bogota" });
+      const rangoTexto =
+        startDate || endDate
+          ? `${startDate || "Inicio"} al ${endDate || "Hoy"}`
+          : "Todo el Histórico";
+
+      const filas: any[][] = [
+        ["LIBRO KARDEX DE INVENTARIO"],
+        [
+          "Periodo",
+          rangoTexto,
+          "Producto",
+          selectedProduct ? selectedProduct.nombre.toUpperCase() : "TODOS",
+          "Tipo Movimiento",
+          tipo || "TODOS",
+          "Búsqueda",
+          filtroTexto || "NINGUNA",
+          "Generado",
+          fechaGeneracion,
+        ],
+        [
+          "Total Movimientos",
+          todosRegistros.length,
+          "Unidades Entradas (+)",
+          totalEntradas,
+          "Unidades Salidas (-)",
+          totalSalidas,
+          "Ajustes / Otros Mov.",
+          totalOtros,
+        ],
+        [],
+        [
+          "Fecha y Hora",
+          "SKU / Código",
+          "Producto",
+          "Operación",
+          "Stock Antes",
+          "Impacto (+/-)",
+          "Stock Resultado",
+          "Motivo / Auditoría",
+          "Referencia Doc.",
+          "Usuario",
+        ],
+        ...filasMovimientos,
+      ];
+
+      const ws = XLSX.utils.aoa_to_sheet(filas);
+      ws["!cols"] = [
+        { wch: 22 }, // Fecha y Hora
+        { wch: 18 }, // SKU / Código
+        { wch: 38 }, // Producto
+        { wch: 18 }, // Operación
+        { wch: 13 }, // Stock Antes
+        { wch: 14 }, // Impacto
+        { wch: 16 }, // Stock Resultado
+        { wch: 36 }, // Motivo
+        { wch: 20 }, // Referencia Doc.
+        { wch: 20 }, // Usuario
+      ];
+
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, "Libro Kardex");
+
+      const hoy = new Date().toISOString().slice(0, 10);
+      const sufijoRango =
+        startDate && endDate
+          ? `${startDate}_a_${endDate}`
+          : startDate || endDate || hoy;
+      const sufijoProd = selectedProduct
+        ? `_${String(selectedProduct.referencia || selectedProduct.nombre || "")
+          .replace(/[^a-zA-Z0-9_-]/g, "_")
+          .slice(0, 24)}`
+        : "";
+
+      XLSX.writeFile(wb, `KARDEX_INVENTARIO_${sufijoRango}${sufijoProd}.xlsx`);
+    } catch (err) {
+      console.error("Error descargando Kardex en Excel:", err);
+      alert("Ocurrió un error al descargar el Kardex. Intenta nuevamente.");
+    } finally {
+      setExportingKardex(false);
+    }
+  };
+
   return (
     <div className="max-w-[1400px] mx-auto animate-in fade-in duration-700 pb-20">
 
@@ -285,23 +440,37 @@ function Kardex() {
           <p className="text-slate-500 text-lg italic ml-7 text-indigo-600/60">Trazabilidad absoluta y auditoría de movimientos de stock.</p>
         </div>
 
-        {activeTab === "kardex" && selectedProduct && (
-          <div className="bg-indigo-50 text-indigo-700 border border-indigo-100 px-6 py-4 rounded-[24px] shadow-sm flex items-center gap-6 animate-in slide-in-from-right-8 duration-500">
-            <div className="text-center">
-              <p className="text-[9px] uppercase opacity-70 tracking-widest">Stock Crítico</p>
-              <p className="text-xl">{selectedProduct.cantidad}</p>
-            </div>
-            <div className="w-px h-8 bg-indigo-200"></div>
-            <div>
-              <p className="text-[9px] uppercase opacity-70 tracking-widest">Producto Seleccionado</p>
-              <p className="text-sm uppercase truncate max-w-[200px]">{selectedProduct.nombre}</p>
-            </div>
+        {activeTab === "kardex" && (
+          <div className="flex flex-wrap items-center gap-4">
             <button
-              onClick={() => setSelectedProduct(null)}
-              className="bg-indigo-100 hover:bg-indigo-200 p-2 rounded-xl transition-all"
+              type="button"
+              onClick={handleDescargarKardex}
+              disabled={exportingKardex || loading}
+              className="px-7 py-4 bg-emerald-600 text-white rounded-[24px] text-[11px] uppercase tracking-widest hover:bg-slate-900 transition-all shadow-xl shadow-emerald-100 flex items-center gap-3 active:scale-95 italic disabled:opacity-50 disabled:pointer-events-none"
             >
-              ✕
+              <span>{exportingKardex ? "⏳" : "📥"}</span>
+              {exportingKardex ? "Exportando Kardex..." : "Descargar Kardex (.xlsx)"}
             </button>
+
+            {selectedProduct && (
+              <div className="bg-indigo-50 text-indigo-700 border border-indigo-100 px-6 py-4 rounded-[24px] shadow-sm flex items-center gap-6 animate-in slide-in-from-right-8 duration-500">
+                <div className="text-center">
+                  <p className="text-[9px] uppercase opacity-70 tracking-widest">Stock Crítico</p>
+                  <p className="text-xl">{selectedProduct.cantidad}</p>
+                </div>
+                <div className="w-px h-8 bg-indigo-200"></div>
+                <div>
+                  <p className="text-[9px] uppercase opacity-70 tracking-widest">Producto Seleccionado</p>
+                  <p className="text-sm uppercase truncate max-w-[200px]">{selectedProduct.nombre}</p>
+                </div>
+                <button
+                  onClick={() => setSelectedProduct(null)}
+                  className="bg-indigo-100 hover:bg-indigo-200 p-2 rounded-xl transition-all"
+                >
+                  ✕
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -310,238 +479,236 @@ function Kardex() {
       <div className="flex flex-wrap gap-3 mb-8">
         <button
           onClick={() => setActiveTab("kardex")}
-          className={`px-7 py-3.5 rounded-2xl text-xs font-medium uppercase tracking-widest transition-all flex items-center gap-2 ${
-            activeTab === "kardex"
+          className={`px-7 py-3.5 rounded-2xl text-xs font-medium uppercase tracking-widest transition-all flex items-center gap-2 ${activeTab === "kardex"
               ? "bg-indigo-600 text-white shadow-xl shadow-indigo-100"
               : "bg-white text-slate-500 border border-slate-200 hover:bg-slate-50"
-          }`}
+            }`}
         >
           <span>📋</span> Libro Kardex General
         </button>
         <button
           onClick={() => setActiveTab("consulta")}
-          className={`px-7 py-3.5 rounded-2xl text-xs font-medium uppercase tracking-widest transition-all flex items-center gap-2 ${
-            activeTab === "consulta"
+          className={`px-7 py-3.5 rounded-2xl text-xs font-medium uppercase tracking-widest transition-all flex items-center gap-2 ${activeTab === "consulta"
               ? "bg-indigo-600 text-white shadow-xl shadow-indigo-100"
               : "bg-white text-slate-500 border border-slate-200 hover:bg-slate-50"
-          }`}
+            }`}
         >
           <span>🔎</span> Consulta por Producto (Ventas y Stock)
         </button>
       </div>
 
       {activeTab === "kardex" && (
-      <>
+        <>
 
-      {/* Advanced Filters Section */}
-      <div className="bg-white p-8 rounded-[40px] border border-slate-200 shadow-xl shadow-slate-100/50 mb-10 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 items-end relative overflow-hidden">
+          {/* Advanced Filters Section */}
+          <div className="bg-white p-8 rounded-[40px] border border-slate-200 shadow-xl shadow-slate-100/50 mb-10 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 items-end relative overflow-hidden">
 
-        <div className="space-y-1">
-          <label className="text-[10px] text-slate-400 uppercase tracking-widest ml-1">Filtro Rápido (Nombre/SKU)</label>
-          <div className="relative group">
-            <span className="absolute left-4 top-1/2 -translate-y-1/2 group-focus-within:scale-110 transition-transform">🔍</span>
-            <input
-              type="text"
-              placeholder="Buscar en resultados..."
-              value={searchTerm}
-              onChange={e => setSearchTerm(e.target.value)}
-              className="w-full pl-12 pr-4 py-4 bg-slate-50 border border-slate-100 rounded-2xl text-xs text-slate-700 focus:bg-white focus:ring-4 focus:ring-indigo-50 outline-none transition-all"
-            />
+            <div className="space-y-1">
+              <label className="text-[10px] text-slate-400 uppercase tracking-widest ml-1">Filtro Rápido (Nombre/SKU)</label>
+              <div className="relative group">
+                <span className="absolute left-4 top-1/2 -translate-y-1/2 group-focus-within:scale-110 transition-transform">🔍</span>
+                <input
+                  type="text"
+                  placeholder="Buscar en resultados..."
+                  value={searchTerm}
+                  onChange={e => setSearchTerm(e.target.value)}
+                  className="w-full pl-12 pr-4 py-4 bg-slate-50 border border-slate-100 rounded-2xl text-xs text-slate-700 focus:bg-white focus:ring-4 focus:ring-indigo-50 outline-none transition-all"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-[10px] text-indigo-600 uppercase tracking-widest ml-1 bg-indigo-50 px-2 py-0.5 rounded-md w-fit mb-1">🔍 Auditoría por Producto Individual</label>
+              <select
+                value={selectedProduct?.id || ""}
+                onChange={e => handleProductSelect(e.target.value)}
+                className="w-full px-5 py-4 bg-slate-50 border border-slate-200 rounded-2xl text-xs text-slate-700 focus:bg-white focus:ring-4 focus:ring-indigo-100 outline-none appearance-none transition-all cursor-pointer"
+              >
+                <option value="">TODOS LOS PRODUCTOS</option>
+                {(Array.isArray(productos) ? productos : []).map(p => (
+                  <option key={p.id} value={p.id}>{p.nombre.toUpperCase()} {p.referencia ? `(${p.referencia})` : ''}</option>
+                ))}
+              </select>
+            </div>
+
+            <div className="space-y-1">
+              <div className="flex items-center justify-between ml-1">
+                <label className="text-[10px] text-slate-400 uppercase tracking-widest">Intervalo Temporal</label>
+                <button
+                  onClick={() => {
+                    const now = new Date();
+                    const offset = now.getTimezoneOffset() * 60000;
+                    const localISODate = new Date(now.getTime() - offset).toISOString().split('T')[0];
+                    setStartDate(localISODate);
+                    setEndDate(localISODate);
+                  }}
+                  className="text-[9px] text-indigo-600 hover:underline"
+                >
+                  HOY
+                </button>
+              </div>
+              <div className="flex items-center gap-2 bg-slate-50 p-1 rounded-2xl border border-slate-100">
+                <input type="date" value={startDate} onChange={e => setStartDate(e.target.value)} className="bg-transparent px-3 py-2 text-xs outline-none text-slate-700" />
+                <input type="date" value={endDate} onChange={e => setEndDate(e.target.value)} className="bg-transparent px-3 py-2 text-xs outline-none text-slate-700" />
+              </div>
+            </div>
+
+            <div className="flex gap-4">
+              <div className="flex-1 space-y-1">
+                <label className="text-[10px] text-slate-400 uppercase tracking-widest ml-1">Cat. Movimiento</label>
+                <select
+                  value={tipo}
+                  onChange={e => setTipo(e.target.value)}
+                  className="w-full px-6 py-4 bg-slate-50 border border-slate-100 rounded-2xl text-xs text-slate-700 focus:bg-white outline-none appearance-none cursor-pointer"
+                >
+                  <option value="">FILTRAR TIPO</option>
+                  <option value="ENTRADA">📥 ENTRADA</option>
+                  <option value="SALIDA">📤 SALIDA</option>
+                  <option value="SERVICIO">🛠️ SERVICIO</option>
+                  <option value="AJUSTE">⚙️ AJUSTE</option>
+                  <option value="ELIMINACIÓN">🗑️ ELIMINACIÓN</option>
+                </select>
+              </div>
+              <button
+                onClick={() => fetchKardex()}
+                className="p-4 bg-slate-100 text-slate-600 rounded-2xl text-xs hover:bg-slate-200 transition-all active:scale-95 shadow-sm"
+                title="Actualizar Datos"
+              >
+                🔄
+              </button>
+            </div>
           </div>
-        </div>
 
-        <div className="space-y-1">
-          <label className="text-[10px] text-indigo-600 uppercase tracking-widest ml-1 bg-indigo-50 px-2 py-0.5 rounded-md w-fit mb-1">🔍 Auditoría por Producto Individual</label>
-          <select
-            value={selectedProduct?.id || ""}
-            onChange={e => handleProductSelect(e.target.value)}
-            className="w-full px-5 py-4 bg-slate-50 border border-slate-200 rounded-2xl text-xs text-slate-700 focus:bg-white focus:ring-4 focus:ring-indigo-100 outline-none appearance-none transition-all cursor-pointer"
-          >
-            <option value="">TODOS LOS PRODUCTOS</option>
-            {(Array.isArray(productos) ? productos : []).map(p => (
-              <option key={p.id} value={p.id}>{p.nombre.toUpperCase()} {p.referencia ? `(${p.referencia})` : ''}</option>
-            ))}
-          </select>
-        </div>
-
-        <div className="space-y-1">
-          <div className="flex items-center justify-between ml-1">
-            <label className="text-[10px] text-slate-400 uppercase tracking-widest">Intervalo Temporal</label>
-            <button
-              onClick={() => {
-                const now = new Date();
-                const offset = now.getTimezoneOffset() * 60000;
-                const localISODate = new Date(now.getTime() - offset).toISOString().split('T')[0];
-                setStartDate(localISODate);
-                setEndDate(localISODate);
-              }}
-              className="text-[9px] text-indigo-600 hover:underline"
-            >
-              HOY
-            </button>
-          </div>
-          <div className="flex items-center gap-2 bg-slate-50 p-1 rounded-2xl border border-slate-100">
-            <input type="date" value={startDate} onChange={e => setStartDate(e.target.value)} className="bg-transparent px-3 py-2 text-xs outline-none text-slate-700" />
-            <input type="date" value={endDate} onChange={e => setEndDate(e.target.value)} className="bg-transparent px-3 py-2 text-xs outline-none text-slate-700" />
-          </div>
-        </div>
-
-        <div className="flex gap-4">
-          <div className="flex-1 space-y-1">
-            <label className="text-[10px] text-slate-400 uppercase tracking-widest ml-1">Cat. Movimiento</label>
-            <select
-              value={tipo}
-              onChange={e => setTipo(e.target.value)}
-              className="w-full px-6 py-4 bg-slate-50 border border-slate-100 rounded-2xl text-xs text-slate-700 focus:bg-white outline-none appearance-none cursor-pointer"
-            >
-              <option value="">FILTRAR TIPO</option>
-              <option value="ENTRADA">📥 ENTRADA</option>
-              <option value="SALIDA">📤 SALIDA</option>
-              <option value="SERVICIO">🛠️ SERVICIO</option>
-              <option value="AJUSTE">⚙️ AJUSTE</option>
-              <option value="ELIMINACIÓN">🗑️ ELIMINACIÓN</option>
-            </select>
-          </div>
-          <button
-            onClick={() => fetchKardex()}
-            className="p-4 bg-slate-100 text-slate-600 rounded-2xl text-xs hover:bg-slate-200 transition-all active:scale-95 shadow-sm"
-            title="Actualizar Datos"
-          >
-            🔄
-          </button>
-        </div>
-      </div>
-
-      {/* Data Visualization Table */}
-      <div className="bg-white rounded-[40px] border border-slate-200 shadow-sm overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="bg-slate-50/80 border-b border-slate-100">
-                <th className="py-3 px-8 text-[10px] text-slate-400 uppercase tracking-[0.25em]">Fecha Exacta</th>
-                <th className="py-3 px-4 text-[10px] text-slate-400 uppercase tracking-[0.25em]">Detalle Producto</th>
-                <th className="py-3 px-4 text-center text-[10px] text-slate-400 uppercase tracking-[0.25em]">Operación</th>
-                <th className="py-3 px-4 text-center text-[10px] text-slate-400 uppercase tracking-[0.25em]">Antes</th>
-                <th className="py-3 px-4 text-center text-[10px] text-slate-400 uppercase tracking-[0.25em]">Impacto</th>
-                <th className="py-3 px-4 text-center text-[10px] text-slate-400 uppercase tracking-[0.25em]">Resultado</th>
-                <th className="py-3 px-8 text-[10px] text-slate-400 uppercase tracking-[0.25em]">Doc / Auditoría</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {loading ? (
-                <tr>
-                  <td colSpan={7} className="py-32 text-center">
-                    <div className="inline-block w-12 h-12 border-4 border-indigo-50 border-t-indigo-600 rounded-full animate-spin"></div>
-                    <p className="mt-6 text-slate-400 uppercase text-[10px] tracking-[0.2em] animate-pulse">Analizando Registros del Servidor...</p>
-                  </td>
-                </tr>
-              ) : kardex.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="py-32 text-center text-slate-300 tracking-widest uppercase text-xs italic opacity-40">No se detectaron movimientos en el período.</td>
-                </tr>
-              ) : (
-                kardex.map((k, i) => (
-                  <tr key={i} className="group hover:bg-slate-50/50 transition-all duration-300">
-                    <td className="py-3 px-8 whitespace-nowrap">
-                      <div className="flex flex-col">
-                        <span className="text-sm text-slate-900 mb-0.5">{formatDateTime(k.fecha).split(' ')[0]}</span>
-                        <span className="text-[11px] text-slate-400 uppercase font-mono">{formatDateTime(k.fecha).split(' ')[1]} {formatDateTime(k.fecha).split(' ')[2]}</span>
-                      </div>
-                    </td>
-                    <td className="py-3 px-4">
-                      <div className="flex flex-col max-w-[200px]">
-                        <span className="text-[12px] text-slate-800 uppercase leading-tight truncate">{k.producto_nombre}</span>
-                        <div className="flex items-center gap-2 mt-1">
-                          <span className="text-[9px] px-1.5 py-0.5 bg-slate-100 text-slate-400 rounded border border-slate-200 uppercase tracking-tighter">{k.codigo_barras || 'N/A'}</span>
-                        </div>
-                      </div>
-                    </td>
-                    <td className="py-3 px-4 text-center">
-                      <span className={`px-4 py-2 rounded-xl text-[9px] uppercase tracking-widest border shadow-sm ${getTipoEstilo(k.tipo_movimiento)}`}>
-                        {k.tipo_movimiento}
-                      </span>
-                    </td>
-                    <td className="py-3 px-4 text-center text-xs text-slate-300 italic">
-                      {k.cantidad_antes}
-                    </td>
-                    <td className="py-3 px-4 text-center">
-                      <span className={`text-xl tracking-tighter ${k.tipo_movimiento === 'ENTRADA' || k.tipo_movimiento === 'SERVICIO' ? 'text-emerald-600' :
-                          k.tipo_movimiento === 'SALIDA' ? 'text-rose-600' : 'text-amber-600'
-                        }`}>
-                        {k.tipo_movimiento === 'SALIDA' ? '-' : '+'}{k.cantidad_modificada}
-                      </span>
-                    </td>
-                    <td className="py-3 px-4 text-center">
-                      <div className="inline-block px-4 py-2 bg-slate-100 text-slate-800 rounded-xl text-[13px] shadow-sm">
-                        {k.cantidad_despues}
-                      </div>
-                    </td>
-                    <td className="py-3 px-8">
-                      <div className="flex flex-col gap-1.5 min-w-[200px]">
-                        <span className="text-[11px] text-slate-700 italic leading-tight group-hover:text-indigo-600 transition-colors">"{k.motivo || 'Operación Manual'}"</span>
-                        <div className="flex flex-wrap gap-2 items-center">
-                          {k.referencia && (
-                            <span className="text-[9px] text-indigo-500 bg-indigo-50/50 px-2 py-0.5 rounded-lg">📄 REF: {k.referencia}</span>
-                          )}
-                          <span className="text-[9px] text-slate-400 uppercase flex items-center gap-1">
-                            <span className="w-1 h-1 bg-slate-300 rounded-full"></span> {k.usuario_nombre || 'SISTEMA'}
-                          </span>
-                        </div>
-                      </div>
-                    </td>
+          {/* Data Visualization Table */}
+          <div className="bg-white rounded-[40px] border border-slate-200 shadow-sm overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-50/80 border-b border-slate-100">
+                    <th className="py-3 px-8 text-[10px] text-slate-400 uppercase tracking-[0.25em]">Fecha Exacta</th>
+                    <th className="py-3 px-4 text-[10px] text-slate-400 uppercase tracking-[0.25em]">Detalle Producto</th>
+                    <th className="py-3 px-4 text-center text-[10px] text-slate-400 uppercase tracking-[0.25em]">Operación</th>
+                    <th className="py-3 px-4 text-center text-[10px] text-slate-400 uppercase tracking-[0.25em]">Antes</th>
+                    <th className="py-3 px-4 text-center text-[10px] text-slate-400 uppercase tracking-[0.25em]">Impacto</th>
+                    <th className="py-3 px-4 text-center text-[10px] text-slate-400 uppercase tracking-[0.25em]">Resultado</th>
+                    <th className="py-3 px-8 text-[10px] text-slate-400 uppercase tracking-[0.25em]">Doc / Auditoría</th>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {loading ? (
+                    <tr>
+                      <td colSpan={7} className="py-32 text-center">
+                        <div className="inline-block w-12 h-12 border-4 border-indigo-50 border-t-indigo-600 rounded-full animate-spin"></div>
+                        <p className="mt-6 text-slate-400 uppercase text-[10px] tracking-[0.2em] animate-pulse">Analizando Registros del Servidor...</p>
+                      </td>
+                    </tr>
+                  ) : kardex.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-32 text-center text-slate-300 tracking-widest uppercase text-xs italic opacity-40">No se detectaron movimientos en el período.</td>
+                    </tr>
+                  ) : (
+                    kardex.map((k, i) => (
+                      <tr key={i} className="group hover:bg-slate-50/50 transition-all duration-300">
+                        <td className="py-3 px-8 whitespace-nowrap">
+                          <div className="flex flex-col">
+                            <span className="text-sm text-slate-900 mb-0.5">{formatDateTime(k.fecha).split(' ')[0]}</span>
+                            <span className="text-[11px] text-slate-400 uppercase font-mono">{formatDateTime(k.fecha).split(' ')[1]} {formatDateTime(k.fecha).split(' ')[2]}</span>
+                          </div>
+                        </td>
+                        <td className="py-3 px-4">
+                          <div className="flex flex-col max-w-[200px]">
+                            <span className="text-[12px] text-slate-800 uppercase leading-tight truncate">{k.producto_nombre}</span>
+                            <div className="flex items-center gap-2 mt-1">
+                              <span className="text-[9px] px-1.5 py-0.5 bg-slate-100 text-slate-400 rounded border border-slate-200 uppercase tracking-tighter">{k.codigo_barras || 'N/A'}</span>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 text-center">
+                          <span className={`px-4 py-2 rounded-xl text-[9px] uppercase tracking-widest border shadow-sm ${getTipoEstilo(k.tipo_movimiento)}`}>
+                            {k.tipo_movimiento}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-center text-xs text-slate-300 italic">
+                          {k.cantidad_antes}
+                        </td>
+                        <td className="py-3 px-4 text-center">
+                          <span className={`text-xl tracking-tighter ${k.tipo_movimiento === 'ENTRADA' || k.tipo_movimiento === 'SERVICIO' ? 'text-emerald-600' :
+                            k.tipo_movimiento === 'SALIDA' ? 'text-rose-600' : 'text-amber-600'
+                            }`}>
+                            {k.tipo_movimiento === 'SALIDA' ? '-' : '+'}{k.cantidad_modificada}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-center">
+                          <div className="inline-block px-4 py-2 bg-slate-100 text-slate-800 rounded-xl text-[13px] shadow-sm">
+                            {k.cantidad_despues}
+                          </div>
+                        </td>
+                        <td className="py-3 px-8">
+                          <div className="flex flex-col gap-1.5 min-w-[200px]">
+                            <span className="text-[11px] text-slate-700 italic leading-tight group-hover:text-indigo-600 transition-colors">"{k.motivo || 'Operación Manual'}"</span>
+                            <div className="flex flex-wrap gap-2 items-center">
+                              {k.referencia && (
+                                <span className="text-[9px] text-indigo-500 bg-indigo-50/50 px-2 py-0.5 rounded-lg">📄 REF: {k.referencia}</span>
+                              )}
+                              <span className="text-[9px] text-slate-400 uppercase flex items-center gap-1">
+                                <span className="w-1 h-1 bg-slate-300 rounded-full"></span> {k.usuario_nombre || 'SISTEMA'}
+                              </span>
+                            </div>
+                          </div>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
 
-        {/* Pagination Controls */}
-        <div className="p-8 bg-slate-50/50 border-t border-slate-100 flex items-center justify-between">
-           <div className="flex items-center gap-2">
-              <button 
-                disabled={page <= 1 || loading}
-                onClick={() => setPage(page - 1)}
-                className="px-6 py-3 rounded-2xl bg-white border border-slate-200 text-slate-600 text-[10px] uppercase tracking-widest shadow-sm hover:bg-slate-100 disabled:opacity-30 disabled:pointer-events-none transition-all"
-              >
-                Anterior
-              </button>
-              <button 
-                disabled={page >= totalPages || loading}
-                onClick={() => setPage(page + 1)}
-                className="px-6 py-3 rounded-2xl bg-white border border-slate-200 text-slate-600 text-[10px] uppercase tracking-widest shadow-sm hover:bg-slate-100 disabled:opacity-30 disabled:pointer-events-none transition-all"
-              >
-                Siguiente
-              </button>
-           </div>
-           
-           <div className="hidden sm:flex gap-1">
-              {[...Array(totalPages)].map((_, i) => {
-                 const pNum = i + 1;
-                 // Mostrar solo algunas páginas si son muchas
-                 if (totalPages > 10 && Math.abs(pNum - page) > 2 && pNum !== 1 && pNum !== totalPages) {
+            {/* Pagination Controls */}
+            <div className="p-8 bg-slate-50/50 border-t border-slate-100 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <button
+                  disabled={page <= 1 || loading}
+                  onClick={() => setPage(page - 1)}
+                  className="px-6 py-3 rounded-2xl bg-white border border-slate-200 text-slate-600 text-[10px] uppercase tracking-widest shadow-sm hover:bg-slate-100 disabled:opacity-30 disabled:pointer-events-none transition-all"
+                >
+                  Anterior
+                </button>
+                <button
+                  disabled={page >= totalPages || loading}
+                  onClick={() => setPage(page + 1)}
+                  className="px-6 py-3 rounded-2xl bg-white border border-slate-200 text-slate-600 text-[10px] uppercase tracking-widest shadow-sm hover:bg-slate-100 disabled:opacity-30 disabled:pointer-events-none transition-all"
+                >
+                  Siguiente
+                </button>
+              </div>
+
+              <div className="hidden sm:flex gap-1">
+                {[...Array(totalPages)].map((_, i) => {
+                  const pNum = i + 1;
+                  // Mostrar solo algunas páginas si son muchas
+                  if (totalPages > 10 && Math.abs(pNum - page) > 2 && pNum !== 1 && pNum !== totalPages) {
                     if (Math.abs(pNum - page) === 3) return <span key={pNum} className="px-2 self-center text-slate-300">...</span>;
                     return null;
-                 }
+                  }
 
-                 return (
-                   <button
-                     key={pNum}
-                     onClick={() => setPage(pNum)}
-                     className={`w-10 h-10 rounded-xl text-[10px] transition-all ${page === pNum ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-200' : 'bg-white text-slate-400 border border-slate-200 hover:bg-slate-50'}`}
-                   >
-                     {pNum}
-                   </button>
-                 );
-              })}
-           </div>
+                  return (
+                    <button
+                      key={pNum}
+                      onClick={() => setPage(pNum)}
+                      className={`w-10 h-10 rounded-xl text-[10px] transition-all ${page === pNum ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-200' : 'bg-white text-slate-400 border border-slate-200 hover:bg-slate-50'}`}
+                    >
+                      {pNum}
+                    </button>
+                  );
+                })}
+              </div>
 
-           <div className="text-[10px] text-slate-400 uppercase tracking-widest">
-              Mostrando página {page} de {totalPages} ({totalRecords} movimientos)
-           </div>
-        </div>
-      </div>
-      </>
+              <div className="text-[10px] text-slate-400 uppercase tracking-widest">
+                Mostrando página {page} de {totalPages} ({totalRecords} movimientos)
+              </div>
+            </div>
+          </div>
+        </>
       )}
 
       {/* ─── MÓDULO APARTE: CONSULTA DETALLADA POR PRODUCTO ─────────────────────── */}

@@ -638,7 +638,7 @@ function InventarioAdmin() {
                         <span className="block text-[9px] text-slate-400 uppercase tracking-widest mb-1">
                           N° de Factura {trazabilidad && trazabilidad.total_compras > 1 ? "(Última)" : ""}
                         </span>
-                        <span className="text-xs text-slate-800 font-mono">
+                        <span className="text-xs text-slate-800 font-mono break-words leading-snug block">
                           {trazabilidad?.numero_factura || "Sin factura registrada"}
                         </span>
                       </div>
@@ -647,7 +647,7 @@ function InventarioAdmin() {
                         <span className="block text-[9px] text-slate-400 uppercase tracking-widest mb-1">
                           Proveedor {trazabilidad && trazabilidad.total_compras > 1 ? "(Último)" : ""}
                         </span>
-                        <span className="text-xs text-slate-800 uppercase truncate block" title={trazabilidad?.proveedor || ""}>
+                        <span className="text-xs text-slate-800 uppercase break-words leading-snug block" title={trazabilidad?.proveedor || ""}>
                           {trazabilidad?.proveedor || "Sin proveedor registrado"}
                         </span>
                       </div>

@@ -598,15 +598,20 @@ export default function Separados() {
                           const res = await API.get("/separados");
                           const uniqueClientsMap = new Map();
                           res.data.forEach((s: any) => {
-                             if (!uniqueClientsMap.has(s.cliente_id) && s.estado !== "Anulado") {
+                             if (s.estado === "Anulado") return;
+                             const saldo = Math.max(0, parseFloat(s.saldo_pendiente) || 0);
+                             if (!uniqueClientsMap.has(s.cliente_id)) {
                                  uniqueClientsMap.set(s.cliente_id, {
                                      id: s.cliente_id,
                                      nombre: s.cliente_nombre,
                                      documento: s.cliente_documento,
-                                     activos: 1
+                                     activos: 1,
+                                     saldo_pendiente_total: saldo
                                  });
-                             } else if (uniqueClientsMap.has(s.cliente_id) && s.estado !== "Anulado") {
-                                 uniqueClientsMap.get(s.cliente_id).activos++;
+                             } else {
+                                 const entry = uniqueClientsMap.get(s.cliente_id);
+                                 entry.activos++;
+                                 entry.saldo_pendiente_total += saldo;
                              }
                           });
                           setActiveClientsList(Array.from(uniqueClientsMap.values()));
@@ -665,7 +670,18 @@ export default function Separados() {
                        <div className="text-xl font-black text-slate-800 uppercase tracking-tight">{c.nombre || "Cliente Casual"}</div>
                        <div className="text-sm font-bold text-slate-400 mt-1">DOC: {c.documento || "N/A"}</div>
                      </div>
-                     <div className="flex items-center gap-4">
+                     <div className="flex items-center gap-3 sm:gap-4 flex-wrap justify-end">
+                       <span
+                         className={`text-xs font-black uppercase tracking-tight px-4 py-2 rounded-xl border ${
+                           (c.saldo_pendiente_total || 0) > 0
+                             ? "text-rose-600 bg-rose-50 border-rose-100"
+                             : "text-emerald-600 bg-emerald-50 border-emerald-100"
+                         }`}
+                       >
+                         {(c.saldo_pendiente_total || 0) > 0
+                           ? `Debe: ${formatCOP(c.saldo_pendiente_total)}`
+                           : "Al día · $0"}
+                       </span>
                        <span className="text-[10px] font-black text-indigo-600 uppercase tracking-widest bg-indigo-50 px-4 py-2 rounded-xl">
                           {c.activos} Separado(s)
                        </span>
