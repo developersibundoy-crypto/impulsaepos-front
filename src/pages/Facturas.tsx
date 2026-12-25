@@ -1070,11 +1070,15 @@ function ModalExportarSeparados({
     );
 }
 
+const METODOS_PAGO_CAMBIO = ["Efectivo", "Transferencia", "Tarjeta", "Addi", "Sistecredito"] as const;
+
 function ModalCambioProducto({ factura, detalles, onClose, onExito }: any) {
     const [productoDevueltoId, setProductoDevueltoId] = useState<number | "">("");
     const [productosBuscar, setProductosBuscar] = useState<any[]>([]);
     const [busqueda, setBusqueda] = useState("");
     const [productoNuevo, setProductoNuevo] = useState<any>(null);
+    const [valorNuevoInput, setValorNuevoInput] = useState<string>("");
+    const [descuentoPctInput, setDescuentoPctInput] = useState<string>("");
     const [metodoPago, setMetodoPago] = useState("Efectivo");
     const [loading, setLoading] = useState(false);
 
@@ -1091,15 +1095,74 @@ function ModalCambioProducto({ factura, detalles, onClose, onExito }: any) {
         return () => clearTimeout(delayFn);
     }, [busqueda]);
 
+    const seleccionarProductoNuevo = (p: any) => {
+        setProductoNuevo(p);
+        const precioBase = Math.round((Number(p.precio_venta) || 0) * 100) / 100;
+        setValorNuevoInput(String(precioBase));
+        setDescuentoPctInput("");
+    };
+
+    const limpiarProductoNuevo = () => {
+        setProductoNuevo(null);
+        setValorNuevoInput("");
+        setDescuentoPctInput("");
+    };
+
     const pDevuelto = detalles.find((d: any) => d.producto_id === Number(productoDevueltoId));
     const valorOriginal = pDevuelto ? Number(pDevuelto.precio_unitario) : 0;
-    const valorNuevo = productoNuevo ? Number(productoNuevo.precio_venta) : 0;
-    const cantidadCambio = factura.metodo_pago === 'Separado' || factura.origen_separado ? Number(pDevuelto?.cantidad || 1) : 1;
+    const precioCatalogoNuevo = productoNuevo ? Math.round((Number(productoNuevo.precio_venta) || 0) * 100) / 100 : 0;
+    const valorNuevoParsed = valorNuevoInput.trim() === "" ? NaN : Number(valorNuevoInput);
+    const valorNuevoValido = Number.isFinite(valorNuevoParsed) && valorNuevoParsed >= 0;
+    const valorNuevo = valorNuevoValido ? Math.round(valorNuevoParsed * 100) / 100 : 0;
+    const esSeparado = factura.metodo_pago === 'Separado' || Boolean(factura.origen_separado);
+    const cantidadCambio = esSeparado ? Number(pDevuelto?.cantidad || 1) : 1;
     const diferencia = (Math.round(valorNuevo * 100) - Math.round(valorOriginal * 100)) * cantidadCambio / 100;
+    const descuentoAplicadoPesos = Math.max(0, Math.round((precioCatalogoNuevo - valorNuevo) * 100) / 100);
+    const precioModificado = Boolean(productoNuevo) && valorNuevoValido && Math.abs(valorNuevo - precioCatalogoNuevo) > 0.009;
+
+    const handleDescuentoPctChange = (raw: string) => {
+        if (raw === "") {
+            setDescuentoPctInput("");
+            setValorNuevoInput(String(precioCatalogoNuevo));
+            return;
+        }
+        const cleaned = raw.replace(/[^0-9.]/g, "");
+        const num = parseFloat(cleaned);
+        if (isNaN(num)) {
+            setDescuentoPctInput("");
+            return;
+        }
+        const clamped = Math.min(100, Math.max(0, num));
+        setDescuentoPctInput(cleaned.endsWith(".") && clamped < 100 ? cleaned : String(clamped));
+        const calculado = Math.round(precioCatalogoNuevo * (1 - clamped / 100));
+        setValorNuevoInput(String(Math.max(0, calculado)));
+    };
+
+    const handleValorNuevoManualChange = (raw: string) => {
+        const cleaned = raw.replace(/[^0-9.]/g, "");
+        const parts = cleaned.split(".");
+        const normalized = parts.length > 2 ? `${parts[0]}.${parts.slice(1).join("")}` : cleaned;
+        const limitedDecimals = parts.length === 2 ? `${parts[0]}.${parts[1].slice(0, 2)}` : normalized;
+        setValorNuevoInput(limitedDecimals);
+
+        const num = parseFloat(limitedDecimals);
+        if (!isNaN(num) && num >= 0 && precioCatalogoNuevo > 0 && num <= precioCatalogoNuevo) {
+            const pctEq = Math.round(((precioCatalogoNuevo - num) / precioCatalogoNuevo) * 10000) / 100;
+            setDescuentoPctInput(pctEq > 0 ? String(pctEq) : "");
+        } else {
+            setDescuentoPctInput("");
+        }
+    };
+
+    const handleRestaurarPrecio = () => {
+        setValorNuevoInput(String(precioCatalogoNuevo));
+        setDescuentoPctInput("");
+    };
 
     const handleConfirm = () => {
         if (!pDevuelto) return alert("Seleccione el producto a devolver.");
         if (!productoNuevo) return alert("Seleccione el producto nuevo.");
+        if (!valorNuevoValido) return alert("Ingrese un Nuevo Valor (Entregado) válido mayor o igual a 0.");
 
         const payload = {
             factura_id: factura.id,
@@ -1161,7 +1224,7 @@ function ModalCambioProducto({ factura, detalles, onClose, onExito }: any) {
                                         {productosBuscar.map(p => (
                                             <div
                                                 key={p.id}
-                                                onClick={() => setProductoNuevo(p)}
+                                                onClick={() => seleccionarProductoNuevo(p)}
                                                 className="p-3 hover:bg-slate-50 border-b border-slate-50 cursor-pointer transition-colors"
                                             >
                                                 <p className="font-semibold text-sm text-slate-800">{p.nombre}</p>
@@ -1175,23 +1238,98 @@ function ModalCambioProducto({ factura, detalles, onClose, onExito }: any) {
                             <div className="p-4 bg-indigo-50 rounded-xl border border-indigo-100 flex justify-between items-center">
                                 <div>
                                     <p className="font-semibold text-indigo-900">{productoNuevo.nombre}</p>
-                                    <p className="text-sm text-indigo-700 font-medium">{formatCOP(productoNuevo.precio_venta)}</p>
+                                    <p className="text-sm text-indigo-700 font-medium">
+                                        Catálogo: {formatCOP(precioCatalogoNuevo)}
+                                    </p>
                                 </div>
-                                <button onClick={() => setProductoNuevo(null)} className="text-indigo-400 hover:text-indigo-600 font-medium text-sm px-2 py-1 bg-white rounded-lg shadow-sm">Cambiar</button>
+                                <button type="button" onClick={limpiarProductoNuevo} className="text-indigo-400 hover:text-indigo-600 font-medium text-sm px-2 py-1 bg-white rounded-lg shadow-sm">Cambiar</button>
                             </div>
                         )}
                     </div>
 
                     {pDevuelto && productoNuevo && (
-                        <div className="p-5 bg-slate-50 rounded-2xl border border-slate-200 space-y-3">
+                        <div className="p-5 bg-slate-50 rounded-2xl border border-slate-200 space-y-4">
                             <div className="flex justify-between items-center text-sm">
-                                <span className="text-slate-500 font-medium">Valor Original (Devuelto)</span>
-                                <span className="text-slate-800 font-semibold">{formatCOP(valorOriginal)}</span>
+                                <span className="text-slate-500 font-medium">
+                                    Valor Original (Devuelto){cantidadCambio > 1 ? ` × ${cantidadCambio}` : ""}
+                                </span>
+                                <span className="text-slate-800 font-semibold">{formatCOP(valorOriginal * cantidadCambio)}</span>
                             </div>
-                            <div className="flex justify-between items-center text-sm">
-                                <span className="text-slate-500 font-medium">Nuevo Valor (Entregado)</span>
-                                <span className="text-slate-800 font-semibold">{formatCOP(valorNuevo)}</span>
+
+                            {/* Controles sincronizados de % Descuento y Nuevo Valor (Entregado) manual */}
+                            <div className="p-3.5 bg-white rounded-xl border border-slate-200/80 space-y-3">
+                                <div className="flex items-center justify-between gap-2">
+                                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
+                                        Nuevo Valor (Entregado)
+                                    </span>
+                                    {precioModificado && (
+                                        <button
+                                            type="button"
+                                            onClick={handleRestaurarPrecio}
+                                            className="text-[10px] font-bold text-indigo-600 hover:text-indigo-800 bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1 rounded-lg transition-colors"
+                                        >
+                                            ↺ Restaurar ({formatCOP(precioCatalogoNuevo)})
+                                        </button>
+                                    )}
+                                </div>
+
+                                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                                    <div className="sm:col-span-5 space-y-1">
+                                        <label className="text-[10px] font-semibold uppercase tracking-widest text-slate-400 block">
+                                            % Descuento
+                                        </label>
+                                        <div className="relative">
+                                            <input
+                                                type="text"
+                                                inputMode="decimal"
+                                                placeholder="0"
+                                                value={descuentoPctInput}
+                                                onChange={(e) => handleDescuentoPctChange(e.target.value)}
+                                                className="w-full pl-3 pr-7 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold text-emerald-700 outline-none focus:bg-white focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100"
+                                            />
+                                            <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">%</span>
+                                        </div>
+                                    </div>
+
+                                    <div className="sm:col-span-7 space-y-1">
+                                        <label className="text-[10px] font-semibold uppercase tracking-widest text-slate-400 block">
+                                            Valor Unitario Final ($)
+                                        </label>
+                                        <div className="relative">
+                                            <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">$</span>
+                                            <input
+                                                type="text"
+                                                inputMode="decimal"
+                                                placeholder="0"
+                                                value={valorNuevoInput}
+                                                onChange={(e) => handleValorNuevoManualChange(e.target.value)}
+                                                className="w-full pl-7 pr-3 py-2.5 bg-indigo-50/40 border border-indigo-200 rounded-xl text-sm font-black text-indigo-900 outline-none focus:bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+                                            />
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] pt-1">
+                                    {descuentoAplicadoPesos > 0 ? (
+                                        <span className="text-emerald-700 font-semibold bg-emerald-50 border border-emerald-100 px-2.5 py-0.5 rounded-lg">
+                                            Descuento: −{formatCOP(descuentoAplicadoPesos)} (antes <span className="line-through opacity-75">{formatCOP(precioCatalogoNuevo)}</span>)
+                                        </span>
+                                    ) : precioModificado ? (
+                                        <span className="text-amber-700 font-semibold bg-amber-50 border border-amber-100 px-2.5 py-0.5 rounded-lg">
+                                            Valor ajustado manualmente (catálogo: {formatCOP(precioCatalogoNuevo)})
+                                        </span>
+                                    ) : (
+                                        <span className="text-slate-400">Precio de catálogo sin descuento</span>
+                                    )}
+
+                                    {cantidadCambio > 1 && valorNuevoValido && (
+                                        <span className="text-slate-600 font-bold">
+                                            Total ({cantidadCambio} und): {formatCOP(valorNuevo * cantidadCambio)}
+                                        </span>
+                                    )}
+                                </div>
                             </div>
+
                             <div className="h-px bg-slate-200 w-full"></div>
                             <div className="flex justify-between items-center">
                                 <span className="text-slate-700 font-bold uppercase tracking-widest text-xs">
@@ -1204,17 +1342,20 @@ function ModalCambioProducto({ factura, detalles, onClose, onExito }: any) {
                         </div>
                     )}
 
-                    {diferencia > 0 && (
+                    {(diferencia > 0 || (esSeparado && diferencia !== 0)) && (
                         <div className="space-y-2">
-                            <label className="text-xs font-semibold uppercase tracking-widest text-slate-500">Método de Pago del Saldo</label>
-                            <div className="flex gap-2">
-                                {["Efectivo", "Transferencia"].map(m => (
+                            <label className="text-xs font-semibold uppercase tracking-widest text-slate-500">
+                                {diferencia > 0 ? "Método de Pago del Saldo" : "Medio del Ajuste"}
+                            </label>
+                            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                                {METODOS_PAGO_CAMBIO.map(m => (
                                     <button
+                                        type="button"
                                         key={m}
                                         onClick={() => setMetodoPago(m)}
-                                        className={`flex-1 py-3 rounded-xl text-sm font-bold transition-all ${metodoPago === m ? 'bg-indigo-600 text-white shadow-md shadow-indigo-200' : 'bg-slate-100 text-slate-500 hover:bg-slate-200'}`}
+                                        className={`py-2.5 px-3 rounded-xl text-xs font-bold transition-all ${metodoPago === m ? 'bg-indigo-600 text-white shadow-md shadow-indigo-200' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
                                     >
-                                        {m}
+                                        {m === "Sistecredito" ? "Sistecrédito" : m}
                                     </button>
                                 ))}
                             </div>
@@ -1224,8 +1365,9 @@ function ModalCambioProducto({ factura, detalles, onClose, onExito }: any) {
 
                 <div className="p-6 border-t border-slate-100 bg-slate-50/50 mt-auto">
                     <button
+                        type="button"
                         onClick={handleConfirm}
-                        disabled={loading || !pDevuelto || !productoNuevo}
+                        disabled={loading || !pDevuelto || !productoNuevo || !valorNuevoValido}
                         className="w-full py-4 bg-slate-900 text-white rounded-xl font-bold uppercase tracking-widest text-sm hover:bg-black transition-all disabled:opacity-50 disabled:cursor-not-allowed shadow-xl shadow-slate-200"
                     >
                         {loading ? 'Procesando...' : 'Confirmar Cambio'}

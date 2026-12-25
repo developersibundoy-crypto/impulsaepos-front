@@ -53,6 +53,7 @@ interface MetodoPagoResumen {
 const calcularConsolidadoGeneral = ({
   facturas,
   abonos,
+  cambiosFactura,
   sesionesCaja,
   movimientosCaja,
   cajeroNombreFiltro,
@@ -61,6 +62,7 @@ const calcularConsolidadoGeneral = ({
 }: {
   facturas: any[];
   abonos: any[];
+  cambiosFactura?: any[];
   sesionesCaja: any[];
   movimientosCaja: any[];
   cajeroNombreFiltro: string;
@@ -183,6 +185,38 @@ const calcularConsolidadoGeneral = ({
     0
   );
 
+  // Saldos adicionales por cambios de producto de facturas de días anteriores (evita doble conteo si la factura ya está en facturasDirectas)
+  const facturasDirectasIds = new Set(facturasDirectas.map((f: any) => Number(f.id)));
+  const cambiosExternos = (cambiosFactura || []).filter((c: any) => {
+    const saldo = Number(c?.saldo_adicional) || 0;
+    if (saldo <= 0) return false;
+    const fYmd = obtenerFechaLocalYMD(c?.fecha);
+    if (startDate && fYmd && fYmd < startDate) return false;
+    if (endDate && fYmd && fYmd > endDate) return false;
+    if (facturasDirectasIds.has(Number(c?.factura_original_id))) return false;
+    return true;
+  });
+
+  let totalCambiosExternos = 0;
+  for (const c of cambiosExternos) {
+    const saldo = Number(c.saldo_adicional) || 0;
+    totalCambiosExternos += saldo;
+    ventasDirectasBrutas += saldo;
+    const metodoNorm = String(c.metodo_pago || "Efectivo").trim().toLowerCase();
+    if (metodoNorm === "transferencia") {
+      metodos.transferencia.ventas += saldo;
+    } else if (metodoNorm === "tarjeta") {
+      metodos.tarjeta.ventas += saldo;
+    } else if (metodoNorm === "addi") {
+      metodos.addi.ventas += saldo;
+    } else if (metodoNorm === "sistecredito" || metodoNorm === "sistecrédito") {
+      metodos.sistecredito.ventas += saldo;
+    } else {
+      metodos.efectivo.ventas += saldo;
+    }
+  }
+  totalCambiosExternos = redondear2(totalCambiosExternos);
+
   let abonosRecibidos = 0;
   let devolucionesSeparados = 0;
   let efectivoAbonosPositivos = 0;
@@ -297,6 +331,8 @@ const calcularConsolidadoGeneral = ({
     facturasDirectas,
     facturasSeparadoExcluidas,
     totalSeparadosFacturadosExcluidos: redondear2(totalSeparadosFacturadosExcluidos),
+    cambiosExternos,
+    totalCambiosExternos,
     ventasDirectasBrutas,
     ivaVentasDirectas,
     abonosRecibidos: redondear2(abonosRecibidos),
@@ -622,6 +658,7 @@ function Reportes() {
 
   // ─── Estados de Consolidación de Caja, Métodos de Pago y Movimientos ──────
   const [facturasPeriodo, setFacturasPeriodo] = useState<any[]>([]);
+  const [cambiosPeriodo, setCambiosPeriodo] = useState<any[]>([]);
   const [sesionesCajaPeriodo, setSesionesCajaPeriodo] = useState<any[]>([]);
   const [movimientosCajaPeriodo, setMovimientosCajaPeriodo] = useState<any[]>([]);
   const [loadingConsolidado, setLoadingConsolidado] = useState(false);
@@ -699,8 +736,22 @@ function Reportes() {
           respuestas.forEach((arr) => todosMovs.push(...arr));
         }
 
+        // 3b. Obtener cambios de producto del periodo (para saldos de facturas de días anteriores)
+        let cambiosLista: any[] = [];
+        try {
+          const cambiosParams = new URLSearchParams({ startDate, endDate });
+          if (filtroCajero) cambiosParams.append("cajeroId", filtroCajero);
+          const resCambios = await API.get(`/reportes/cambios-factura?${cambiosParams.toString()}`);
+          if (cancelado) return;
+          cambiosLista = Array.isArray(resCambios.data) ? resCambios.data : [];
+        } catch (errCambios) {
+          console.error("Error cargando cambios de factura:", errCambios);
+          cambiosLista = [];
+        }
+
         if (!cancelado) {
           setFacturasPeriodo(todasFacturas);
+          setCambiosPeriodo(cambiosLista);
           setSesionesCajaPeriodo(sesiones);
           setMovimientosCajaPeriodo(todosMovs);
         }
@@ -771,6 +822,7 @@ function Reportes() {
     return calcularConsolidadoGeneral({
       facturas: facturasPeriodo,
       abonos: abonosFiltradosPeriodo,
+      cambiosFactura: cambiosPeriodo,
       sesionesCaja: sesionesCajaPeriodo,
       movimientosCaja: movimientosCajaPeriodo,
       cajeroNombreFiltro: cajeroNombreSeleccionado,
@@ -780,6 +832,7 @@ function Reportes() {
   }, [
     facturasPeriodo,
     abonosFiltradosPeriodo,
+    cambiosPeriodo,
     sesionesCajaPeriodo,
     movimientosCajaPeriodo,
     cajeroNombreSeleccionado,
@@ -855,7 +908,7 @@ function Reportes() {
       // 1. Resumen Financiero
       filas.push(["1. RESUMEN FINANCIERO (FLUJO REAL DE CAJA)"]);
       filas.push(["Concepto", "Valor ($)", "Observación"]);
-      filas.push(["Ventas Directas (Con IVA)", consolidado.ventasDirectasBrutas, `${consolidado.facturasDirectas.length} facturas directas (excluye cierres de separado)`]);
+      filas.push(["Ventas Directas (Con IVA)", consolidado.ventasDirectasBrutas, `${consolidado.facturasDirectas.length} facturas directas${consolidado.totalCambiosExternos > 0 ? ` + ${consolidado.cambiosExternos.length} saldo(s) por cambio de facturas anteriores (${formatCOP(consolidado.totalCambiosExternos)})` : ""} (excluye cierres de separado)`]);
       filas.push(["(+) Abonos de Separados Recibidos", consolidado.abonosRecibidos, `${consolidado.cantidadAbonosPositivos} abonos ingresados en el rango`]);
       if (consolidado.devolucionesSeparados > 0) {
         filas.push(["(-) Devoluciones de Separados", -consolidado.devolucionesSeparados, "Dinero devuelto por separados anulados"]);
